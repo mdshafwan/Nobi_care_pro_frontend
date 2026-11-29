@@ -13,6 +13,8 @@ import {
   Loader2,
 } from 'lucide-react';
 import { queueService } from '../../services/api';
+import ConfirmDialog from '../../components/common/ConfirmDialog';
+
 
 
 // Duty doctors. Kept identical to ReceptionistDeskPage until the
@@ -26,8 +28,10 @@ const DUTY_DOCTORS = [
 ];
 
 
+
 const formatRupees = (value) =>
   `₹${Number(value || 0).toLocaleString('en-IN', { maximumFractionDigits: 0 })}`;
+
 
 
 const describeApiError = (err) => {
@@ -41,6 +45,7 @@ const describeApiError = (err) => {
 };
 
 
+
 const hasDoctorChoice = (preferred) => {
   const text = String(preferred || '').trim();
   if (!text) return false;
@@ -48,13 +53,16 @@ const hasDoctorChoice = (preferred) => {
 };
 
 
+
 const suggestDoctor = (req) => {
   const preferred = String(req.preferredDoctor || '');
   const exact = DUTY_DOCTORS.find((d) => preferred.includes(d.doctor));
   if (exact) return exact;
 
+
   const pick = (keyword) =>
     DUTY_DOCTORS.find((d) => d.department.toLowerCase().includes(keyword)) || DUTY_DOCTORS[0];
+
 
   const text = `${req.symptoms || ''} ${preferred}`.toLowerCase();
   if (/heart|chest|bp|pressure|cardio/.test(text)) return pick('cardiology');
@@ -63,6 +71,7 @@ const suggestDoctor = (req) => {
   if (/accident|emergency|severe|bleeding/.test(text)) return pick('emergency');
   return pick('family');
 };
+
 
 
 const normalizeRequest = (r) => ({
@@ -80,6 +89,7 @@ const normalizeRequest = (r) => ({
 });
 
 
+
 export default function ReceptionistRequestsPage() {
   const [requests, setRequests] = useState([]);
   const [opdQueue, setOpdQueue] = useState([]);
@@ -91,12 +101,19 @@ export default function ReceptionistRequestsPage() {
   const [actionError, setActionError] = useState('');
   const [notice, setNotice] = useState('');
 
+
   // Assignment modal state
   const [selectedReq, setSelectedReq] = useState(null);
   const [chosenDoctor, setChosenDoctor] = useState(DUTY_DOCTORS[0].doctor);
   const [chosenDept, setChosenDept] = useState(DUTY_DOCTORS[0].department);
   const [chosenChamber, setChosenChamber] = useState(DUTY_DOCTORS[0].chamber);
   const [consultFee, setConsultFee] = useState(DUTY_DOCTORS[0].fee);
+
+
+  // Decline confirmation state
+  const [pendingDecline, setPendingDecline] = useState(null);
+  const [isDeclining, setIsDeclining] = useState(false);
+
 
 
   // Backend is the only source of truth. No localStorage fallback.
@@ -106,6 +123,7 @@ export default function ReceptionistRequestsPage() {
       queueService.getActiveQueue(),
     ]);
 
+
     if (reqsRes.status === 'fulfilled' && Array.isArray(reqsRes.value)) {
       setRequests(reqsRes.value.map(normalizeRequest));
       setLoadError('');
@@ -113,10 +131,12 @@ export default function ReceptionistRequestsPage() {
       setLoadError(describeApiError(reqsRes.reason));
     }
 
+
     if (queueRes.status === 'fulfilled' && Array.isArray(queueRes.value)) {
       setOpdQueue(queueRes.value);
     }
   }, []);
+
 
 
   useEffect(() => {
@@ -126,11 +146,13 @@ export default function ReceptionistRequestsPage() {
   }, [loadState]);
 
 
+
   const handleManualRefresh = async () => {
     setIsRefreshing(true);
     await loadState();
     setTimeout(() => setIsRefreshing(false), 400);
   };
+
 
 
   const openAssignmentModal = (req) => {
@@ -144,6 +166,7 @@ export default function ReceptionistRequestsPage() {
   };
 
 
+
   const handleDoctorChange = (name) => {
     setChosenDoctor(name);
     const match = DUTY_DOCTORS.find((d) => d.doctor === name);
@@ -155,10 +178,12 @@ export default function ReceptionistRequestsPage() {
   };
 
 
+
   // Approve on the backend. If it fails, show the error and create nothing.
   const handleAssignDoctorAndQueue = async (e) => {
     e.preventDefault();
     if (!selectedReq) return;
+
 
     const fee = Number(consultFee);
     if (!chosenDoctor || !chosenChamber.trim() || !Number.isFinite(fee) || fee < 0) {
@@ -166,8 +191,10 @@ export default function ReceptionistRequestsPage() {
       return;
     }
 
+
     setIsSubmitting(true);
     setActionError('');
+
 
     try {
       await queueService.approveRequest(selectedReq.id, {
@@ -188,18 +215,43 @@ export default function ReceptionistRequestsPage() {
   };
 
 
-  // Reject on the backend so the request does not reappear on the next reload.
-  const handleDecline = async (req) => {
-    if (!window.confirm(`Decline the request from ${req.patientName}?`)) return;
+
+  // Step 1: the Decline button only opens the confirmation dialog.
+  const handleDecline = (req) => {
     setActionError('');
+    setPendingDecline(req);
+  };
+
+
+
+  // Step 2: the dialog's "Yes" button sends the reject to the backend.
+  const handleDeclineConfirmed = async () => {
+    if (!pendingDecline) return;
+    const req = pendingDecline;
+
+    setIsDeclining(true);
+    setActionError('');
+
     try {
       await queueService.rejectRequest(req.id);
       setNotice(`Request from ${req.patientName} declined.`);
+      setPendingDecline(null);
       await loadState();
     } catch (err) {
+      setPendingDecline(null);
       setActionError(`Could not decline request: ${describeApiError(err)}`);
+    } finally {
+      setIsDeclining(false);
     }
   };
+
+
+
+  const handleDeclineCancelled = () => {
+    if (isDeclining) return;
+    setPendingDecline(null);
+  };
+
 
 
   const filtered = useMemo(() => {
@@ -216,7 +268,9 @@ export default function ReceptionistRequestsPage() {
   }, [requests, activeTab, searchTerm]);
 
 
+
   const pendingCount = requests.filter((r) => r.status === 'PENDING').length;
+
 
   const tabLabel = {
     PENDING: `Needs Assignment (${pendingCount})`,
@@ -224,6 +278,7 @@ export default function ReceptionistRequestsPage() {
     REJECTED: 'Declined',
     ALL: 'All',
   };
+
 
 
   return (
@@ -243,6 +298,7 @@ export default function ReceptionistRequestsPage() {
           </p>
         </div>
 
+
         <button
           onClick={handleManualRefresh}
           className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold bg-white border border-slate-200 text-slate-700 shadow-sm hover:bg-slate-50 transition-all ${
@@ -253,6 +309,7 @@ export default function ReceptionistRequestsPage() {
           <span>Sync Requests</span>
         </button>
       </div>
+
 
       {/* Banners */}
       {loadError && (
@@ -274,6 +331,7 @@ export default function ReceptionistRequestsPage() {
         </div>
       )}
 
+
       {/* KPI Stats */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-5">
         <div className="p-5 rounded-3xl bg-amber-50/70 border border-amber-200/80 shadow-sm">
@@ -285,11 +343,13 @@ export default function ReceptionistRequestsPage() {
           <span className="text-xs text-amber-700 mt-0.5 block">Patients waiting for doctor selection</span>
         </div>
 
+
         <div className="p-5 rounded-3xl bg-white border border-slate-200/80 shadow-sm">
           <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">Active in Queue Line</span>
           <div className="text-3xl font-bold text-teal-800 mt-2 tabular-nums">{opdQueue.length} In Line</div>
           <span className="text-xs text-slate-500 mt-0.5 block">Live OPD tokens from the database</span>
         </div>
+
 
         <div className="p-5 rounded-3xl bg-white border border-slate-200/80 shadow-sm">
           <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">Doctors Available</span>
@@ -297,6 +357,7 @@ export default function ReceptionistRequestsPage() {
           <span className="text-xs text-slate-500 font-semibold mt-0.5 block">Roster list (live roster pending)</span>
         </div>
       </div>
+
 
       {/* Main Table */}
       <div className="bg-white rounded-3xl border border-slate-200/90 shadow-sm overflow-hidden">
@@ -317,6 +378,7 @@ export default function ReceptionistRequestsPage() {
             ))}
           </div>
 
+
           <div className="relative min-w-[280px]">
             <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
             <input
@@ -328,6 +390,7 @@ export default function ReceptionistRequestsPage() {
             />
           </div>
         </div>
+
 
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs border-collapse">
@@ -357,12 +420,14 @@ export default function ReceptionistRequestsPage() {
                       </div>
                     </td>
 
+
                     <td className="py-4 px-5 max-w-xs">
                       <div className="flex items-start gap-1.5">
                         <Thermometer className="w-3.5 h-3.5 text-rose-500 shrink-0 mt-0.5" />
                         <span className="font-semibold text-slate-800">{req.symptoms}</span>
                       </div>
                     </td>
+
 
                     <td className="py-4 px-5">
                       {hasDoctorChoice(req.preferredDoctor) ? (
@@ -375,10 +440,12 @@ export default function ReceptionistRequestsPage() {
                       )}
                     </td>
 
+
                     <td className="py-4 px-5 text-slate-500 tabular-nums">
                       {req.requestedAt}
                       {req.requestedDate && <span className="block text-[10px] text-slate-400">{req.requestedDate}</span>}
                     </td>
+
 
                     <td className="py-4 px-5">
                       {req.status === 'PENDING' && (
@@ -401,6 +468,7 @@ export default function ReceptionistRequestsPage() {
                       )}
                     </td>
 
+
                     <td className="py-4 px-5 text-right">
                       {req.status === 'PENDING' ? (
                         <div className="inline-flex items-center gap-2">
@@ -413,10 +481,11 @@ export default function ReceptionistRequestsPage() {
                           </button>
                           <button
                             onClick={() => handleDecline(req)}
-                            className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg hover:bg-rose-50 cursor-pointer"
-                            title="Decline"
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-rose-200 text-rose-700 font-bold text-xs hover:bg-rose-50 transition-colors cursor-pointer"
+                            title="Decline this request"
                           >
-                            <XCircle className="w-4 h-4" />
+                            <XCircle className="w-3.5 h-3.5" />
+                            <span>Decline</span>
                           </button>
                         </div>
                       ) : (
@@ -436,6 +505,7 @@ export default function ReceptionistRequestsPage() {
           </table>
         </div>
       </div>
+
 
       {/* Assignment Modal */}
       {selectedReq && (
@@ -461,10 +531,12 @@ export default function ReceptionistRequestsPage() {
               </button>
             </div>
 
+
             <div className="p-4 rounded-2xl bg-rose-50/70 border border-rose-100 text-xs space-y-1">
               <span className="font-bold text-rose-900 block">Patient's Reported Illness / Symptoms:</span>
               <p className="text-slate-700 italic">"{selectedReq.symptoms}"</p>
             </div>
+
 
             <form onSubmit={handleAssignDoctorAndQueue} className="space-y-4">
               <div>
@@ -481,6 +553,7 @@ export default function ReceptionistRequestsPage() {
                   ))}
                 </select>
               </div>
+
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
@@ -505,12 +578,15 @@ export default function ReceptionistRequestsPage() {
                 </div>
               </div>
 
+
               <div className="p-3.5 rounded-2xl bg-teal-50/80 border border-teal-200 text-xs text-teal-950 flex items-center gap-2.5">
                 <Ticket className="w-4 h-4 text-teal-700 shrink-0" />
                 <span>Issues a token in the database and places the patient in the live queue.</span>
               </div>
 
+
               {actionError && <p className="text-xs text-rose-700">{actionError}</p>}
+
 
               <div className="pt-2 flex justify-end gap-2.5">
                 <button
@@ -540,6 +616,24 @@ export default function ReceptionistRequestsPage() {
           </div>
         </div>
       )}
+
+
+      {/* Decline Confirmation Dialog */}
+      <ConfirmDialog
+        isOpen={Boolean(pendingDecline)}
+        title="Decline this request?"
+        message={
+          pendingDecline
+            ? `Decline the consultation request from ${pendingDecline.patientName} (${pendingDecline.mrn}). The patient will be able to book again.`
+            : ''
+        }
+        confirmLabel="Yes, decline"
+        cancelLabel="No, keep it"
+        tone="danger"
+        busy={isDeclining}
+        onConfirm={handleDeclineConfirmed}
+        onCancel={handleDeclineCancelled}
+      />
     </div>
   );
 }
