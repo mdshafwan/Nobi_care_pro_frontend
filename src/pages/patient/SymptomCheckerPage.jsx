@@ -1,4 +1,5 @@
 import React, { useState, useMemo } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useClinical } from '../../context/ClinicalContext';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
@@ -21,7 +22,9 @@ import {
   HelpCircle,
   Brain,
   Play,
-  ArrowRight
+  ArrowRight,
+  Ticket,
+  ClipboardList
 } from 'lucide-react';
 
 // Full 132-Symptom ML Dataset
@@ -221,6 +224,7 @@ export default function SymptomCheckerPage() {
   const [isPredicting, setIsPredicting] = useState(false);
   const [isDispatched, setIsDispatched] = useState(false);
 
+  const navigate = useNavigate();
   const clinicalContext = useClinical();
   const { user, currentUser } = useAuth();
   const activeUser = user || currentUser;
@@ -287,25 +291,42 @@ export default function SymptomCheckerPage() {
   const circumference = 502.6;
   const strokeDashoffset = circumference - (topPerc / 100) * circumference;
 
-  // DIRECT DISPATCH TO DOCTOR TRIAGE QUEUE IN LOCALSTORAGE
+  // DISPATCH DIRECTLY TO RECEPTIONIST REQUEST DESK & DOCTOR TRIAGE
   const handleSendToDoctor = () => {
     if (!predictionResult) {
-      showToast('Please run "Predict Diagnosis" first before sending to doctor.', 'error');
+      showToast('Please run "Predict Diagnosis" first before sending request.', 'error');
       return;
     }
 
     const patientName = activeUser?.name || 'Safan Khan';
-    const patientMrn = activeUser?.mrn || 'MRN-884920';
+    const patientMrn = activeUser?.mrn || 'MRN-459220';
+    const patientPhone = activeUser?.phone || '+1 (555) 234-5678';
     const symptomNames = selectedSymptoms.map((id) => formatSymptomName(id));
 
-    // Determine estimated vitals based on prediction severity
+    // 1. Create Receptionist Desk Booking Request (Appears on /receptionist-requests)
+    const newDeskRequest = {
+      id: `REQ-${Date.now().toString().slice(-6)}`,
+      mrn: patientMrn,
+      patientName: patientName,
+      phone: patientPhone,
+      symptoms: `${topName} — Indicators: ${symptomNames.slice(0, 4).join(', ')}`,
+      rawSymptoms: symptomNames,
+      preferredDoctor: 'Auto-Assign Available Duty Physician',
+      doctorAssigned: '',
+      urgency: isCritical ? 'Emergency' : esiLevel === 2 ? 'Urgent' : 'Routine',
+      status: 'PENDING',
+      requestedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      requestedDate: new Date().toISOString().split('T')[0],
+      notes: `AI Differential: ${topName} (${topPerc}% concordance, ESI-${esiLevel}). ${recommendation}`
+    };
+
+    // 2. Determine estimated vitals for Emergency Caselist (Doctor Triage)
     const vitalsObj = isCritical
       ? { hr: 118, bp: '155/95', spo2: 91, temp: selectedSymptoms.includes('high_fever') ? 102.8 : 98.6 }
       : esiLevel === 2
       ? { hr: 94, bp: '135/88', spo2: 96, temp: selectedSymptoms.includes('high_fever') ? 101.5 : 98.8 }
       : { hr: 78, bp: '120/80', spo2: 99, temp: 98.4 };
 
-    // Format new emergency triage patient card
     const newTriageEntry = {
       id: `TRG-${Math.floor(100 + Math.random() * 900)}`,
       mrn: patientMrn,
@@ -322,35 +343,49 @@ export default function SymptomCheckerPage() {
     };
 
     try {
-      // 1. Read existing queue
+      // A. Save to Receptionist Booking Requests Desk (hospital_token_requests)
+      const existingReqRaw = localStorage.getItem('hospital_token_requests');
+      let currentRequests = [];
+      if (existingReqRaw) {
+        try {
+          currentRequests = JSON.parse(existingReqRaw);
+        } catch (e) {
+          console.error(e);
+        }
+      }
+      // Prepend so it shows at the very top of Receptionist Request Desk
+      const filteredRequests = currentRequests.filter((r) => !(r.mrn === patientMrn && r.status === 'PENDING'));
+      const updatedRequests = [newDeskRequest, ...filteredRequests];
+      localStorage.setItem('hospital_token_requests', JSON.stringify(updatedRequests));
+
+      // B. Save to Doctor Emergency Triage Queue (hospital_triage_queue)
       const existingQueueRaw = localStorage.getItem('hospital_triage_queue');
       let currentQueue = [];
       if (existingQueueRaw) {
-        currentQueue = JSON.parse(existingQueueRaw);
+        try {
+          currentQueue = JSON.parse(existingQueueRaw);
+        } catch (e) {
+          console.error(e);
+        }
       }
-
-      // 2. Prepend patient (so they show at the very top of Doctor's Triage queue)
-      // Remove any prior pending entry for the same MRN to prevent duplicates
       const filteredQueue = currentQueue.filter((p) => p.mrn !== patientMrn);
       const updatedQueue = [newTriageEntry, ...filteredQueue];
-
-      // 3. Save directly to localStorage
       localStorage.setItem('hospital_triage_queue', JSON.stringify(updatedQueue));
 
-      // 4. Update clinical context if available
+      // C. Context dispatch
       const triageDispatcher = clinicalContext?.addTriagePatient || clinicalContext?.submitPatientTriage;
       if (typeof triageDispatcher === 'function') {
         triageDispatcher(newTriageEntry);
       }
 
-      // 5. Fire window storage event for instant multi-tab sync
+      // D. Multi-tab storage sync
       window.dispatchEvent(new Event('storage'));
 
       setIsDispatched(true);
-      showToast(`Triage record forwarded to Doctor Caseload Queue (Acuity: ESI ${esiLevel})!`, 'success');
+      showToast(`Booking request sent to Receptionist Desk & Triage Caselist!`, 'success');
     } catch (e) {
-      console.error('Error dispatching triage to doctor:', e);
-      showToast('Failed to dispatch record. Please try again.', 'error');
+      console.error('Error dispatching triage to receptionist and doctor:', e);
+      showToast('Failed to dispatch request. Please try again.', 'error');
     }
   };
 
@@ -407,31 +442,42 @@ export default function SymptomCheckerPage() {
             {isDispatched ? (
               <>
                 <CheckCircle2 className="w-3.5 h-3.5 text-white" />
-                <span>Queued in ER</span>
+                <span>Queued at Reception</span>
               </>
             ) : (
               <>
                 <Send className="w-3.5 h-3.5" />
-                <span>Dispatch to Doctor</span>
+                <span>Request OPD Token</span>
               </>
             )}
           </button>
         </div>
       </div>
 
-      {/* Dispatched Notification Banner */}
+      {/* Dispatched Notification Banner with Action to View Token */}
       {isDispatched && (
-        <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-4 flex items-center justify-between animate-in fade-in slide-in-from-top-2">
+        <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3 animate-in fade-in slide-in-from-top-2">
           <div className="flex items-center gap-3">
             <div className="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
               <CheckCircle2 className="w-5 h-5" />
             </div>
             <div>
-              <p className="text-xs font-black text-emerald-950">Patient Dispatched to Emergency Triage Queue</p>
+              <p className="text-xs font-black text-emerald-950">Patient Dispatched to Receptionist Intake & Triage</p>
               <p className="text-[11px] font-semibold text-emerald-700">
-                Acuity Level <strong>ESI-{esiLevel}</strong> assigned. The attending ER physician can now view this case in the triage caselist.
+                Acuity Level <strong>ESI-{esiLevel}</strong> assigned. The receptionist desk can now issue your token and assign a doctor.
               </p>
             </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => navigate('/patient-token')}
+              className="px-3.5 py-2 text-xs font-extrabold text-emerald-900 bg-emerald-100 hover:bg-emerald-200 rounded-xl transition flex items-center gap-1.5 cursor-pointer"
+            >
+              <Ticket className="w-3.5 h-3.5 text-emerald-700" />
+              <span>Track Live Token</span>
+              <ArrowRight className="w-3 h-3 text-emerald-700" />
+            </button>
           </div>
         </div>
       )}
@@ -533,7 +579,7 @@ export default function SymptomCheckerPage() {
               />
             </svg>
             <div className="absolute flex flex-col items-center justify-center text-center px-4">
-              <span className="text-3xl font-black text-slate-950">{topPerc}%</span>
+              <span className="text-3xl font-black text-slate-950 tabular-nums">{topPerc}%</span>
               <span className="text-[10px] font-extrabold text-red-600 uppercase tracking-wider mt-1 line-clamp-2">
                 {topName}
               </span>
@@ -560,7 +606,7 @@ export default function SymptomCheckerPage() {
                 <div key={idx}>
                   <div className="flex justify-between text-xs font-bold text-slate-700 mb-1">
                     <span>{d.name}</span>
-                    <span className="font-mono">{d.val}%</span>
+                    <span className="tabular-nums font-semibold">{d.val}%</span>
                   </div>
                   <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
                     <div

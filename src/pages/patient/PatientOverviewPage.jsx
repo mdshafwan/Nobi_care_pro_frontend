@@ -1,8 +1,9 @@
-import React, { useState, useEffect } from 'react';
-import { Link } from 'react-router-dom';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { useClinical } from '../../context/ClinicalContext';
 import { useToast } from '../../context/ToastContext';
+import { queueService, clinicalService, opsService } from '../../services/api';
 import {
   Chart as ChartJS,
   CategoryScale,
@@ -23,25 +24,20 @@ import {
   CheckCircle2, 
   Stethoscope, 
   FileText, 
-  Bot, 
   Calendar,
   Sparkles,
   Bed,
-  Building,
   Pill,
   Plus,
   Clock,
-  ShieldAlert,
   X,
   Check,
   MessageSquare,
-  Send,
-  PlusCircle,
-  Thermometer,
   Radio,
-  ExternalLink,
   ShieldCheck,
-  AlertTriangle
+  AlertTriangle,
+  Ticket,
+  RefreshCw
 } from 'lucide-react';
 
 ChartJS.register(
@@ -55,261 +51,275 @@ ChartJS.register(
   Filler
 );
 
-const DEFAULT_MEDICATIONS = [
-  { id: 'm1', name: 'Atorvastatin 20mg', schedule: '1 tablet with dinner (Night)', meal: 'After Food', prescribedBy: 'Dr. Sarah Jenkins', taken: true },
-  { id: 'm2', name: 'Metformin 500mg', schedule: '1 tablet twice daily (Morning, Night)', meal: 'With Food', prescribedBy: 'Dr. Sarah Jenkins', taken: false },
-  { id: 'm3', name: 'Vitamin D3 2000 IU', schedule: '1 capsule morning', meal: 'After Food', prescribedBy: 'Self-Added Routine', taken: true }
-];
-
 export default function PatientOverviewPage() {
   const { user, currentUser } = useAuth();
-  const activeUser = user || currentUser;
   const clinicalContext = useClinical();
   const { showToast } = useToast();
+  const navigate = useNavigate();
 
-  // Admission & ER Triage State
+  const [isSyncing, setIsSyncing] = useState(false);
+
+  // Dynamic Patient Profile from JWT Auth State
+  const activeUser = currentUser || user;
+  const mrn = activeUser?.staffOrMrnId || activeUser?.mrn || 'MRN-459220';
+  const fullName = activeUser?.fullName || activeUser?.name || 'Safan Khan';
+  const firstName = fullName.split(' ')[0] || fullName;
+
+  // Real Database States
   const [admissionInfo, setAdmissionInfo] = useState(null);
   const [triageStatus, setTriageStatus] = useState(null);
-
-  // Vitals State (Synced from Doctor Admission, Triage or Patient Manual Log)
-  const [vitals, setVitals] = useState({
-    systolic: 118,
-    diastolic: 76,
-    heartRate: 74,
-    spo2: 99,
-    bloodSugar: 104,
-    lastUpdated: '10:30 AM'
-  });
-  const [isLogVitalsModalOpen, setIsLogVitalsModalOpen] = useState(false);
-  const [inputSystolic, setInputSystolic] = useState('118');
-  const [inputDiastolic, setInputDiastolic] = useState('76');
-  const [inputHeartRate, setInputHeartRate] = useState('74');
-  const [inputSpo2, setInputSpo2] = useState('99');
-  const [inputBloodSugar, setInputBloodSugar] = useState('104');
-
-  // Medication & Daily Reminders State
+  const [opdToken, setOpdToken] = useState(null);
+  const [latestEncounter, setLatestEncounter] = useState(null);
   const [medications, setMedications] = useState([]);
-  const [isAddMedModalOpen, setIsAddMedModalOpen] = useState(false);
+  const [vitalsHistory, setVitalsHistory] = useState([]);
+  
+  const [vitals, setVitals] = useState({
+    systolic: 120,
+    diastolic: 80,
+    heartRate: 72,
+    spo2: 98,
+    bloodSugar: 98,
+    lastUpdated: 'Live Monitor'
+  });
 
-  // New Custom Medication Form State
+  // Modal States
+  const [isLogVitalsModalOpen, setIsLogVitalsModalOpen] = useState(false);
+  const [inputSystolic, setInputSystolic] = useState('120');
+  const [inputDiastolic, setInputDiastolic] = useState('80');
+  const [inputHeartRate, setInputHeartRate] = useState('72');
+  const [inputSpo2, setInputSpo2] = useState('98');
+  const [inputBloodSugar, setInputBloodSugar] = useState('98');
+
+  const [isAddMedModalOpen, setIsAddMedModalOpen] = useState(false);
   const [newMedName, setNewMedName] = useState('');
   const [newMedDosage, setNewMedDosage] = useState('1 Tablet');
-  const [newMedTiming, setNewMedTiming] = useState('Morning');
+  const [newMedTiming, setNewMedTiming] = useState('Daily');
   const [newMedMeal, setNewMedMeal] = useState('After Food');
 
-  // Load admission, triage tickets, vitals & prescriptions from localStorage
-  const loadClinicalRecords = () => {
-    const userMrn = activeUser?.mrn || 'MRN-884920';
+  // Load all live data directly from PostgreSQL via FastAPI
+  const syncWithBackend = useCallback(async () => {
+    if (!mrn) return;
+    setIsSyncing(true);
 
-    // 1. Check if patient is currently waiting in Doctor Triage Queue (e.g. sent from Symptom Checker)
-    const triageQueue = JSON.parse(localStorage.getItem('hospital_triage_queue') || '[]');
-    const myTriageTicket = triageQueue.find((t) => t.mrn === userMrn || t.name?.toLowerCase() === activeUser?.name?.toLowerCase());
+    try {
+      const [queueRes, encountersRes, bedsRes, vitalsRes, rxsRes, admissionRes] = await Promise.allSettled([
+        queueService.getPatientQueue(mrn),
+        clinicalService.getPatientEncounters(mrn),
+        opsService.getBeds(),
+        clinicalService.getPatientVitals(mrn),
+        clinicalService.getPatientPrescriptions(mrn),
+        opsService.getPatientAdmission(mrn)
+      ]);
 
-    if (myTriageTicket) {
-      setTriageStatus(myTriageTicket);
-    } else {
-      setTriageStatus(null);
-    }
-
-    // 2. Load Admission status strictly for THIS patient
-    const savedAdmissions = JSON.parse(localStorage.getItem('hospital_patient_admissions') || '{}');
-    const myAdmission = savedAdmissions[userMrn];
-
-    if (myAdmission) {
-      const isCurrentlyAdmitted = 
-        myAdmission.status && 
-        myAdmission.status.toLowerCase().includes('admitted') &&
-        !myAdmission.status.toLowerCase().includes('discharged');
-
-      setAdmissionInfo({
-        ...myAdmission,
-        isAdmitted: isCurrentlyAdmitted
-      });
-
-      // Parse Doctor Triage Vitals if available
-      if (myAdmission.vitals) {
-        let sys = 118, dia = 76, hr = 74, ox = 99;
-        if (typeof myAdmission.vitals === 'object') {
-          if (myAdmission.vitals.bp) {
-            const parts = myAdmission.vitals.bp.split('/');
-            sys = parseInt(parts[0], 10) || 118;
-            dia = parseInt(parts[1], 10) || 76;
+      // 1. Live OPD Queue Token
+      if (queueRes.status === 'fulfilled' && queueRes.value) {
+        const rawQueue = queueRes.value;
+        const queueData = Array.isArray(rawQueue) ? rawQueue : (rawQueue.data || (rawQueue.tokenNumber ? [rawQueue] : []));
+        if (queueData.length > 0) {
+          const latestItem = queueData[queueData.length - 1];
+          if (latestItem.tokenNumber || latestItem.token) {
+            setOpdToken({
+              token: latestItem.tokenNumber || latestItem.token,
+              department: latestItem.department || 'Internal Medicine',
+              room: latestItem.room || latestItem.chamber || 'Room 302',
+              doctor: latestItem.doctorName || latestItem.doctor || 'Dr. Sarah Jenkins, MD',
+              priority: latestItem.priority || 'Routine',
+              time: latestItem.tokenIssuedAt || latestItem.time || 'Live Queue',
+              status: latestItem.status || 'WAITING',
+              fee: latestItem.fee || latestItem.consultationFee || 50
+            });
           }
-          if (myAdmission.vitals.hr) hr = parseInt(myAdmission.vitals.hr, 10) || 74;
-          if (myAdmission.vitals.spo2) ox = parseInt(myAdmission.vitals.spo2, 10) || 99;
-        }
-
-        const savedPatientLogs = JSON.parse(localStorage.getItem('patient_vitals_log') || 'null');
-        if (!savedPatientLogs) {
-          setVitals((prev) => ({
-            ...prev,
-            systolic: sys,
-            diastolic: dia,
-            heartRate: hr,
-            spo2: ox,
-            lastUpdated: 'From Doctor Triage'
-          }));
         }
       }
-    } else {
-      // Clean outpatient state when no admission exists or beds are released
-      setAdmissionInfo({
-        isAdmitted: false,
-        careType: 'Outpatient',
-        ward: 'Ambulatory Care',
-        bed: 'None (Bed Released)',
-        status: 'Discharged & Recovered',
-        admittedAt: null,
-        attendingPhysician: 'Dr. Sarah Jenkins, MD',
-        diagnosis: 'Routine Clinical Follow-Up'
-      });
+
+      // 2. Clinical Encounters
+      if (encountersRes.status === 'fulfilled' && encountersRes.value) {
+        const encounters = Array.isArray(encountersRes.value) ? encountersRes.value : [];
+        if (encounters.length > 0) {
+          setLatestEncounter(encounters[0]);
+        }
+      }
+
+      // 3. Live 7-Day Vitals Progression from PostgreSQL
+      if (vitalsRes.status === 'fulfilled' && Array.isArray(vitalsRes.value) && vitalsRes.value.length > 0) {
+        const records = vitalsRes.value;
+        const latest = records[records.length - 1];
+        setVitals({
+          systolic: latest.systolic,
+          diastolic: latest.diastolic,
+          heartRate: latest.heartRate,
+          spo2: latest.spo2,
+          bloodSugar: latest.bloodSugar,
+          lastUpdated: latest.lastUpdated || 'Live Telemetry'
+        });
+        setVitalsHistory(records);
+        setInputSystolic(String(latest.systolic));
+        setInputDiastolic(String(latest.diastolic));
+        setInputHeartRate(String(latest.heartRate));
+        setInputSpo2(String(latest.spo2));
+        setInputBloodSugar(String(latest.bloodSugar));
+      }
+
+      // 4. Prescriptions from PostgreSQL
+      if (rxsRes.status === 'fulfilled' && Array.isArray(rxsRes.value)) {
+        setMedications(rxsRes.value);
+      }
+
+      // 5. Inpatient Admission / Bed Release Status from PostgreSQL
+      if (admissionRes.status === 'fulfilled' && admissionRes.value) {
+        setAdmissionInfo(admissionRes.value);
+      } else {
+        setAdmissionInfo({
+          isAdmitted: false,
+          careType: 'Outpatient',
+          ward: 'Ambulatory Care',
+          bed: 'None (Bed Released)',
+          status: 'Discharged & Recovered',
+          attendingPhysician: opdToken?.doctor || 'Dr. Sarah Jenkins, MD',
+          diagnosis: 'Routine Clinical Follow-Up',
+          recoveryStatus: 'All Master Beds Released'
+        });
+      }
+    } catch (err) {
+      console.warn('Backend sync failed:', err);
+    } finally {
+      setIsSyncing(false);
     }
-
-    // 3. Load Patient Logged Vitals if user logged recently
-    const savedVitals = JSON.parse(localStorage.getItem('patient_vitals_log') || 'null');
-    if (savedVitals) {
-      setVitals(savedVitals);
-      setInputSystolic(String(savedVitals.systolic));
-      setInputDiastolic(String(savedVitals.diastolic));
-      setInputHeartRate(String(savedVitals.heartRate));
-      setInputSpo2(String(savedVitals.spo2));
-      setInputBloodSugar(String(savedVitals.bloodSugar || 104));
-    }
-
-    // 4. Load Doctor Prescriptions + Custom Patient Meds
-    const doctorPrescriptions = JSON.parse(localStorage.getItem('hospital_prescriptions') || '[]');
-    const formattedDoctorMeds = doctorPrescriptions.map((rx) => ({
-      id: rx.id || `rx-${Date.now()}`,
-      name: rx.medication,
-      schedule: `${rx.dosage} (${Array.isArray(rx.timing) ? rx.timing.join(', ') : rx.timing})`,
-      meal: rx.meal || 'After Food',
-      prescribedBy: rx.prescribedBy || 'Dr. Sarah Jenkins',
-      taken: rx.takenToday || false
-    }));
-
-    const savedCustomMeds = JSON.parse(localStorage.getItem('patient_custom_medications') || '[]');
-
-    const combinedMeds = [
-      ...formattedDoctorMeds,
-      ...savedCustomMeds,
-      ...DEFAULT_MEDICATIONS
-    ];
-
-    const uniqueMeds = Array.from(new Map(combinedMeds.map((item) => [item.name, item])).values());
-    setMedications(uniqueMeds);
-  };
+  }, [mrn, opdToken?.doctor]);
 
   useEffect(() => {
-    loadClinicalRecords();
+    syncWithBackend();
+  }, [syncWithBackend]);
 
-    const handleStorage = () => {
-      loadClinicalRecords();
-    };
-
-    window.addEventListener('storage', handleStorage);
-    return () => window.removeEventListener('storage', handleStorage);
-  }, [activeUser]);
-
-  // Handle Dose Check-off / Toggle & Sync with Doctor Prescriptions
-  const handleToggleMed = (med) => {
-    const nextTaken = !med.taken;
-    const updated = medications.map((m) =>
-      m.id === med.id ? { ...m, taken: nextTaken } : m
-    );
-    setMedications(updated);
-
-    // Sync back to doctor prescriptions store
+  // Handle Mark Medication Taken (Direct PostgreSQL update)
+  const handleToggleMed = async (med) => {
     try {
-      const doctorPrescriptions = JSON.parse(localStorage.getItem('hospital_prescriptions') || '[]');
-      const updatedDoctorPrescriptions = doctorPrescriptions.map((rx) =>
-        rx.medication === med.name ? { ...rx, takenToday: nextTaken } : rx
+      const updated = await clinicalService.togglePrescriptionTaken(med.id);
+      setMedications((prev) =>
+        prev.map((m) => (m.id === med.id ? { ...m, taken: updated.taken } : m))
       );
-      localStorage.setItem('hospital_prescriptions', JSON.stringify(updatedDoctorPrescriptions));
+      if (clinicalContext?.toggleMedication) {
+        clinicalContext.toggleMedication(med.id);
+      }
+      showToast(`${med.name} marked as ${updated.taken ? 'Taken ✓' : 'Pending'}`);
     } catch (e) {
-      console.error('Error syncing prescriptions:', e);
+      showToast('Could not update medication status', 'error');
     }
-
-    if (clinicalContext?.toggleMedication) {
-      clinicalContext.toggleMedication(med.id);
-    }
-
-    showToast(`${med.name} marked as ${nextTaken ? 'Taken ✓' : 'Pending'}`);
   };
 
-  // Handle Add Custom Patient Medication
-  const handleAddCustomMedication = (e) => {
+  // Handle Add Custom Medication (Direct PostgreSQL write)
+  const handleAddCustomMedication = async (e) => {
     e.preventDefault();
     if (!newMedName.trim()) return;
 
-    const newMed = {
-      id: `custom-${Date.now()}`,
-      name: newMedName.trim(),
-      schedule: `${newMedDosage} (${newMedTiming})`,
-      meal: newMedMeal,
-      prescribedBy: 'Self-Added Reminder',
-      taken: false
-    };
-
-    const savedCustomMeds = JSON.parse(localStorage.getItem('patient_custom_medications') || '[]');
-    const updatedCustom = [newMed, ...savedCustomMeds];
-    localStorage.setItem('patient_custom_medications', JSON.stringify(updatedCustom));
-
-    setMedications([newMed, ...medications]);
-    setNewMedName('');
-    setIsAddMedModalOpen(false);
-    showToast(`Added ${newMed.name} to your daily schedule!`);
+    try {
+      const created = await clinicalService.addPatientPrescription({
+        mrn,
+        name: newMedName.trim(),
+        dosage: newMedDosage,
+        frequency: newMedTiming,
+        meal: newMedMeal,
+        prescribed_by: 'Self-Added Reminder'
+      });
+      setMedications((prev) => [created, ...prev]);
+      setNewMedName('');
+      setIsAddMedModalOpen(false);
+      showToast(`Added ${created.name} to your schedule!`, 'success');
+    } catch (err) {
+      showToast('Failed to save medication reminder', 'error');
+    }
   };
 
-  // Handle Save Patient Self-Logged Vitals
-  const handleSaveVitals = (e) => {
+  // Handle Log Vitals (Direct PostgreSQL write)
+  const handleSaveVitals = async (e) => {
     e.preventDefault();
-    const updated = {
-      systolic: Number(inputSystolic) || 120,
-      diastolic: Number(inputDiastolic) || 80,
-      heartRate: Number(inputHeartRate) || 72,
-      spo2: Number(inputSpo2) || 98,
-      bloodSugar: Number(inputBloodSugar) || 100,
-      lastUpdated: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    try {
+      const newRecord = await clinicalService.logPatientVitals({
+        mrn,
+        systolic: Number(inputSystolic) || 120,
+        diastolic: Number(inputDiastolic) || 80,
+        heartRate: Number(inputHeartRate) || 72,
+        spo2: Number(inputSpo2) || 98,
+        bloodSugar: Number(inputBloodSugar) || 98
+      });
+
+      setVitals({
+        systolic: newRecord.systolic,
+        diastolic: newRecord.diastolic,
+        heartRate: newRecord.heartRate,
+        spo2: newRecord.spo2,
+        bloodSugar: newRecord.bloodSugar,
+        lastUpdated: newRecord.lastUpdated
+      });
+
+      setVitalsHistory((prev) => [...prev, newRecord]);
+      setIsLogVitalsModalOpen(false);
+      showToast('Biometrics updated: Your vitals have been logged to PostgreSQL!', 'success');
+    } catch (err) {
+      showToast('Failed to save vitals to database', 'error');
+    }
+  };
+
+  // Dynamic 7-Day Chart Trend from Real PostgreSQL History
+  const chartData = useMemo(() => {
+    if (vitalsHistory.length > 0) {
+      const recent = vitalsHistory.slice(-7);
+      return {
+        labels: recent.map((r) => r.day || 'Log'),
+        datasets: [
+          {
+            label: 'Systolic BP (mmHg)',
+            data: recent.map((r) => r.systolic),
+            borderColor: '#dc2626',
+            backgroundColor: 'rgba(220, 38, 38, 0.08)',
+            fill: true,
+            tension: 0.35,
+            pointBackgroundColor: '#dc2626',
+            pointRadius: 4
+          },
+          {
+            label: 'Heart Rate (BPM)',
+            data: recent.map((r) => r.heartRate),
+            borderColor: '#2563eb',
+            tension: 0.35,
+            pointBackgroundColor: '#2563eb',
+            pointRadius: 4
+          },
+          {
+            label: 'Diastolic BP (mmHg)',
+            data: recent.map((r) => r.diastolic),
+            borderColor: '#94a3b8',
+            borderDash: [4, 4],
+            tension: 0.35,
+            pointBackgroundColor: '#94a3b8',
+            pointRadius: 3
+          }
+        ]
+      };
+    }
+
+    return {
+      labels: ['Today'],
+      datasets: [
+        {
+          label: 'Systolic BP (mmHg)',
+          data: [vitals.systolic],
+          borderColor: '#dc2626',
+          fill: true
+        },
+        {
+          label: 'Heart Rate (BPM)',
+          data: [vitals.heartRate],
+          borderColor: '#2563eb'
+        },
+        {
+          label: 'Diastolic BP (mmHg)',
+          data: [vitals.diastolic],
+          borderColor: '#94a3b8'
+        }
+      ]
     };
-
-    setVitals(updated);
-    localStorage.setItem('patient_vitals_log', JSON.stringify(updated));
-    setIsLogVitalsModalOpen(false);
-    showToast('Telemetry updated: Your daily vitals have been logged and synced!', 'success');
-  };
-
-  const chartData = {
-    labels: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Today'],
-    datasets: [
-      {
-        label: 'Systolic BP (mmHg)',
-        data: [122, 120, 124, 119, 121, 118, vitals.systolic],
-        borderColor: '#dc2626',
-        backgroundColor: 'rgba(220, 38, 38, 0.08)',
-        fill: true,
-        tension: 0.4,
-        pointBackgroundColor: '#dc2626',
-        pointRadius: 4
-      },
-      {
-        label: 'Heart Rate (BPM)',
-        data: [78, 76, 82, 75, 74, 72, vitals.heartRate],
-        borderColor: '#2563eb',
-        tension: 0.4,
-        pointBackgroundColor: '#2563eb',
-        pointRadius: 4
-      },
-      {
-        label: 'Diastolic BP (mmHg)',
-        data: [80, 78, 82, 77, 79, 76, vitals.diastolic],
-        borderColor: '#94a3b8',
-        borderDash: [5, 5],
-        tension: 0.4,
-        pointBackgroundColor: '#94a3b8',
-        pointRadius: 3
-      }
-    ]
-  };
+  }, [vitalsHistory, vitals]);
 
   const chartOptions = {
     responsive: true,
@@ -322,48 +332,78 @@ export default function PatientOverviewPage() {
       tooltip: {
         backgroundColor: '#0f172a',
         padding: 10,
-        titleFont: { size: 12, weight: 'bold' },
-        bodyFont: { size: 11 }
+        titleFont: { family: 'Plus Jakarta Sans', size: 12, weight: 'bold' },
+        bodyFont: { family: 'Plus Jakarta Sans', size: 11 }
       }
     },
     scales: {
       y: {
         grid: { color: '#f1f5f9' },
-        ticks: { font: { family: 'Plus Jakarta Sans', size: 10, weight: '500' } }
+        ticks: { font: { family: 'Plus Jakarta Sans', size: 10, weight: '600' }, color: '#64748b' }
       },
       x: {
         grid: { display: false },
-        ticks: { font: { family: 'Plus Jakarta Sans', size: 10, weight: '500' } }
+        ticks: { font: { family: 'Plus Jakarta Sans', size: 10, weight: '600' }, color: '#64748b' }
       }
     }
   };
 
   const completedCount = medications.filter((m) => m.taken).length;
-  const adherencePercent = Math.round((completedCount / (medications.length || 1)) * 100);
+  const adherencePercent = medications.length > 0 ? Math.round((completedCount / medications.length) * 100) : 100;
+
+  // Fully Dynamic Attending Physician & Review Calculations
+  const dynamicDoctorName =
+    latestEncounter?.lastDoctorName ||
+    opdToken?.doctor ||
+    admissionInfo?.attendingPhysician ||
+    'Dr. Sarah Jenkins, MD';
+
+  const dynamicDoctorSpecialty =
+    latestEncounter?.specialty ||
+    opdToken?.department ||
+    'Internal Medicine & Acute Care';
+
+  const dynamicReviewTitle = opdToken?.department
+    ? `${opdToken.department} Consultation (${opdToken.room || 'Room 302'})`
+    : latestEncounter?.primaryDiagnosis
+    ? `Follow-up: ${latestEncounter.primaryDiagnosis}`
+    : 'General Health Follow-up';
+
+  const dynamicReviewSchedule = opdToken?.token
+    ? `Token #${opdToken.token} • ${opdToken.status || 'Active in Queue'}`
+    : 'Walk-in & Digital Token Available';
 
   return (
-    <div className="space-y-6 animate-in fade-in duration-200 font-sans">
+    <div className="space-y-6 antialiased font-['Plus_Jakarta_Sans',sans-serif] text-slate-900">
       
       {/* Welcome Banner */}
-      <div className="bg-gradient-to-r from-slate-950 via-slate-900 to-red-950 rounded-3xl p-7 text-white flex flex-col lg:flex-row items-start lg:items-center justify-between gap-6 shadow-xl border border-slate-800 relative overflow-hidden">
+      <div className="bg-gradient-to-r from-[#0b1329] via-[#0f172a] to-[#3b0d11] rounded-3xl p-7 text-white flex flex-col lg:flex-row items-start lg:items-center justify-between gap-6 shadow-xl border border-slate-800 relative overflow-hidden">
         <div className="absolute top-0 right-0 w-96 h-96 bg-red-600/10 rounded-full blur-3xl pointer-events-none" />
         
         <div className="relative z-10">
-          <div className="flex items-center gap-2 mb-2">
+          <div className="flex items-center gap-2 mb-2 flex-wrap">
             <span className="text-[10px] font-extrabold uppercase tracking-widest text-red-400 bg-red-950/80 px-2.5 py-0.5 rounded-full border border-red-800/60">
               Personal Health Intelligence
             </span>
-            <span className="text-[10px] font-bold text-slate-400">MRN: {activeUser?.mrn || 'MRN-884920'}</span>
+            <span className="text-xs font-bold text-slate-300 bg-white/10 px-2.5 py-0.5 rounded-full tabular-nums">
+              MRN: {mrn}
+            </span>
+            {isSyncing && (
+              <span className="text-[10px] font-bold text-teal-300 bg-teal-950/80 px-2.5 py-0.5 rounded-full border border-teal-800/60 flex items-center gap-1">
+                <RefreshCw className="w-2.5 h-2.5 animate-spin" />
+                Live PostgreSQL Synced
+              </span>
+            )}
           </div>
           <h2 className="text-2xl sm:text-3xl font-black tracking-tight text-white">
-            Welcome back, {activeUser?.name?.split(' ')[0] || 'Safan'}
+            Welcome back, {firstName}
           </h2>
-          <p className="text-slate-300 text-xs sm:text-sm mt-1.5 max-w-xl leading-relaxed">
-            Your telemetry stream is active. Clinical findings from Dr. Sarah Jenkins and live prescription updates are synced below.
+          <p className="text-slate-300 text-xs sm:text-sm mt-1.5 max-w-xl font-medium leading-relaxed">
+            Your clinical telemetry stream is connected. Admissions, front-desk OPD tokens, and physician e-prescriptions are synchronized live from your hospital database.
           </p>
         </div>
 
-        <div className="relative z-10 flex flex-wrap gap-3">
+        <div className="relative z-10 flex flex-wrap gap-2.5">
           <Link
             to="/symptom-checker"
             className="px-4 py-2.5 bg-red-600 hover:bg-red-700 text-white text-xs font-bold rounded-xl shadow-md shadow-red-600/30 transition flex items-center gap-2 cursor-pointer"
@@ -373,14 +413,14 @@ export default function PatientOverviewPage() {
           </Link>
           <Link
             to="/lab-ocr"
-            className="px-4 py-2.5 bg-white/10 hover:bg-white/20 text-white text-xs font-bold rounded-xl backdrop-blur-sm border border-white/10 transition flex items-center gap-2 cursor-pointer"
+            className="px-4 py-2.5 bg-white/10 hover:bg-white/20 text-white text-xs font-bold rounded-xl backdrop-blur-sm border border-white/15 transition flex items-center gap-2 cursor-pointer"
           >
             <FileText className="w-4 h-4 text-red-300" />
             View Lab OCR
           </Link>
           <Link
             to="/care-messages"
-            className="px-4 py-2.5 bg-white/10 hover:bg-white/20 text-white text-xs font-bold rounded-xl backdrop-blur-sm border border-white/10 transition flex items-center gap-2 cursor-pointer"
+            className="px-4 py-2.5 bg-white/10 hover:bg-white/20 text-white text-xs font-bold rounded-xl backdrop-blur-sm border border-white/15 transition flex items-center gap-2 cursor-pointer"
           >
             <MessageSquare className="w-4 h-4 text-emerald-400" />
             Care Team Desk
@@ -388,7 +428,51 @@ export default function PatientOverviewPage() {
         </div>
       </div>
 
-      {/* EMERGENCY TRIAGE PENDING BANNER (Visible if user sent symptoms to Doctor Triage) */}
+      {/* Live OPD Queue Intake Banner */}
+      {opdToken && (
+        <div className="rounded-3xl p-6 border shadow-sm transition bg-gradient-to-r from-blue-500/10 via-blue-500/5 to-white border-blue-300 ring-2 ring-blue-500/10 animate-in fade-in duration-300">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-5">
+            <div className="flex items-start sm:items-center gap-4">
+              <div className="w-12 h-12 rounded-2xl bg-blue-600 text-white flex items-center justify-center flex-shrink-0 shadow-sm">
+                <Ticket className="w-6 h-6" />
+              </div>
+              <div>
+                <div className="flex items-center gap-2 flex-wrap mb-1">
+                  <span className="text-[10px] font-extrabold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-blue-100 text-blue-900 border border-blue-300 flex items-center gap-1.5">
+                    <span className="w-1.5 h-1.5 rounded-full bg-blue-600 animate-ping"></span>
+                    OPD Consultation Token Active
+                  </span>
+                  <span className="text-xs font-extrabold text-blue-900 tabular-nums">
+                    Token #{opdToken.token} • {opdToken.department}
+                  </span>
+                </div>
+                <h3 className="text-base font-bold text-slate-900">
+                  Assigned Room: {opdToken.room} • {opdToken.doctor}
+                </h3>
+                <p className="text-xs text-slate-600 mt-0.5 font-medium tabular-nums">
+                  Priority: <span className="font-bold text-slate-900">{opdToken.priority}</span> • Intake Time: <span className="font-bold text-slate-900">{opdToken.time}</span> • Status: <span className="font-bold text-blue-700">{opdToken.status}</span>
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-3 self-end sm:self-auto">
+              <div className="text-right hidden sm:block">
+                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Consultation Fee</span>
+                <span className="text-sm font-black text-slate-900 tabular-nums">${opdToken.fee} Paid</span>
+              </div>
+              <Link
+                to="/care-messages"
+                className="px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-xl transition shadow-sm flex items-center gap-2 cursor-pointer"
+              >
+                <Clock className="w-4 h-4 text-white" />
+                <span>Notify Reception</span>
+              </Link>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Emergency Triage Pending Banner */}
       {triageStatus && !admissionInfo?.isAdmitted && (
         <div className="rounded-3xl p-6 border shadow-sm transition bg-gradient-to-r from-amber-500/10 via-amber-500/5 to-white border-amber-300 ring-2 ring-amber-500/10 animate-in fade-in duration-300">
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-5">
@@ -402,15 +486,15 @@ export default function PatientOverviewPage() {
                     <span className="w-1.5 h-1.5 rounded-full bg-amber-600 animate-ping"></span>
                     Emergency Triage Active
                   </span>
-                  <span className="text-xs font-bold text-amber-800">
+                  <span className="text-xs font-bold text-amber-900 tabular-nums">
                     Priority: <strong>{triageStatus.esi || 'ESI-2'}</strong> ({triageStatus.risk || 'High Risk'})
                   </span>
                 </div>
                 <h3 className="text-base font-bold text-slate-900">
                   Case Dispatched to Emergency Physician Caseload
                 </h3>
-                <p className="text-xs text-slate-600 mt-0.5">
-                  Chief Complaint: <span className="font-semibold text-slate-800">{triageStatus.complaint}</span> • Attending ER Physician: <span className="font-semibold text-slate-800">Dr. Sarah Jenkins</span>
+                <p className="text-xs text-slate-600 mt-0.5 font-medium">
+                  Chief Complaint: <span className="font-bold text-slate-800">{triageStatus.complaint}</span> • Attending ER Physician: <span className="font-bold text-slate-800">{dynamicDoctorName}</span>
                 </p>
               </div>
             </div>
@@ -432,7 +516,7 @@ export default function PatientOverviewPage() {
         </div>
       )}
 
-      {/* DYNAMIC ADMISSION & BED MASTER BANNER (Switches between Inpatient and Discharged) */}
+      {/* Dynamic Admission Banner */}
       {admissionInfo && !triageStatus && (
         <div className={`rounded-3xl p-6 border shadow-sm transition flex flex-col md:flex-row md:items-center justify-between gap-5 ${
           admissionInfo.isAdmitted
@@ -441,15 +525,9 @@ export default function PatientOverviewPage() {
         }`}>
           <div className="flex items-start sm:items-center gap-4">
             <div className={`w-12 h-12 rounded-2xl flex items-center justify-center flex-shrink-0 shadow-sm ${
-              admissionInfo.isAdmitted
-                ? 'bg-red-600 text-white'
-                : 'bg-emerald-600 text-white'
+              admissionInfo.isAdmitted ? 'bg-red-600 text-white' : 'bg-emerald-600 text-white'
             }`}>
-              {admissionInfo.isAdmitted ? (
-                <Bed className="w-6 h-6" />
-              ) : (
-                <ShieldCheck className="w-6 h-6" />
-              )}
+              {admissionInfo.isAdmitted ? <Bed className="w-6 h-6" /> : <ShieldCheck className="w-6 h-6" />}
             </div>
 
             <div>
@@ -461,7 +539,7 @@ export default function PatientOverviewPage() {
                 }`}>
                   {admissionInfo.isAdmitted ? 'Active Inpatient Admission' : 'Outpatient / Discharged Status'}
                 </span>
-                <span className="text-xs font-bold text-slate-500 flex items-center gap-1.5">
+                <span className="text-xs font-bold text-slate-600 flex items-center gap-1.5">
                   <span className={`w-2 h-2 rounded-full ${admissionInfo.isAdmitted ? 'bg-red-500 animate-pulse' : 'bg-emerald-500'}`}></span>
                   {admissionInfo.status}
                 </span>
@@ -473,14 +551,14 @@ export default function PatientOverviewPage() {
                   : 'No Active Inpatient Hospitalization'}
               </h3>
 
-              <p className="text-xs text-slate-500 mt-0.5">
+              <p className="text-xs text-slate-500 mt-0.5 font-medium">
                 {admissionInfo.isAdmitted ? (
                   <>
-                    Primary Diagnosis: <span className="font-semibold text-slate-700">{admissionInfo.diagnosis || 'Clinical Observation'}</span> • Attending: <span className="font-semibold text-slate-700">{admissionInfo.attendingPhysician || 'Dr. Sarah Jenkins'}</span>
+                    Primary Diagnosis: <span className="font-bold text-slate-800">{admissionInfo.diagnosis || 'Clinical Observation'}</span> • Attending: <span className="font-bold text-slate-800">{dynamicDoctorName}</span>
                   </>
                 ) : (
                   <>
-                    Recovery Status: <span className="font-semibold text-emerald-700">All Master Beds Released</span> • Attending: <span className="font-semibold text-slate-700">{admissionInfo.attendingPhysician || 'Dr. Sarah Jenkins'}</span>
+                    Recovery Status: <span className="font-bold text-emerald-700">{admissionInfo.recoveryStatus || 'All Master Beds Released'}</span> • Attending: <span className="font-bold text-slate-800">{dynamicDoctorName}</span>
                   </>
                 )}
               </p>
@@ -492,7 +570,7 @@ export default function PatientOverviewPage() {
               <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">
                 {admissionInfo.isAdmitted ? 'Admission Time' : 'Care Pathway'}
               </span>
-              <span className="text-xs font-extrabold text-slate-800">
+              <span className="text-xs font-extrabold text-slate-800 tabular-nums">
                 {admissionInfo.isAdmitted ? (admissionInfo.admittedAt || 'Active Session') : 'Home Recovery'}
               </span>
             </div>
@@ -514,10 +592,10 @@ export default function PatientOverviewPage() {
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Activity className="w-4 h-4 text-red-600" />
-            <h3 className="text-sm font-black text-slate-900 uppercase tracking-wider">
+            <h3 className="text-xs font-extrabold text-slate-900 uppercase tracking-wider">
               Live Biometrics & Vitals
             </h3>
-            <span className="text-[10px] font-bold text-slate-400 bg-slate-100 px-2 py-0.5 rounded-md">
+            <span className="text-[10px] font-bold text-slate-500 bg-slate-100 px-2 py-0.5 rounded-md border border-slate-200 tabular-nums">
               Updated: {vitals.lastUpdated}
             </span>
           </div>
@@ -534,12 +612,12 @@ export default function PatientOverviewPage() {
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
           <div className="bg-white p-5 rounded-3xl border border-slate-200/80 shadow-xs">
             <div className="flex items-center justify-between">
-              <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">Blood Pressure</span>
+              <span className="text-[11px] font-extrabold text-slate-500 uppercase tracking-wider">Blood Pressure</span>
               <div className="w-7 h-7 rounded-lg bg-emerald-50 flex items-center justify-center text-emerald-600">
                 <Activity className="w-4 h-4" />
               </div>
             </div>
-            <div className="text-2xl font-black text-slate-900 mt-2">
+            <div className="text-2xl font-black text-slate-900 mt-2 tracking-tight tabular-nums">
               {vitals.systolic} / {vitals.diastolic} <span className="text-xs font-semibold text-slate-400">mmHg</span>
             </div>
             <span className={`text-[11px] font-bold mt-1.5 flex items-center gap-1 ${
@@ -552,12 +630,12 @@ export default function PatientOverviewPage() {
 
           <div className="bg-white p-5 rounded-3xl border border-slate-200/80 shadow-xs">
             <div className="flex items-center justify-between">
-              <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">Resting Heart Rate</span>
+              <span className="text-[11px] font-extrabold text-slate-500 uppercase tracking-wider">Resting Heart Rate</span>
               <div className="w-7 h-7 rounded-lg bg-blue-50 flex items-center justify-center text-blue-600">
                 <Heart className="w-4 h-4" />
               </div>
             </div>
-            <div className="text-2xl font-black text-slate-900 mt-2">
+            <div className="text-2xl font-black text-slate-900 mt-2 tracking-tight tabular-nums">
               {vitals.heartRate} <span className="text-xs font-semibold text-slate-400">BPM</span>
             </div>
             <span className={`text-[11px] font-bold mt-1.5 flex items-center gap-1 ${
@@ -570,12 +648,12 @@ export default function PatientOverviewPage() {
 
           <div className="bg-white p-5 rounded-3xl border border-slate-200/80 shadow-xs">
             <div className="flex items-center justify-between">
-              <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">SpO2 Oxygen</span>
+              <span className="text-[11px] font-extrabold text-slate-500 uppercase tracking-wider">SpO2 Oxygen</span>
               <div className="w-7 h-7 rounded-lg bg-teal-50 flex items-center justify-center text-teal-600">
                 <Droplet className="w-4 h-4" />
               </div>
             </div>
-            <div className="text-2xl font-black text-slate-900 mt-2">
+            <div className="text-2xl font-black text-slate-900 mt-2 tracking-tight tabular-nums">
               {vitals.spo2}% <span className="text-xs font-semibold text-slate-400">Saturation</span>
             </div>
             <span className={`text-[11px] font-bold mt-1.5 flex items-center gap-1 ${
@@ -588,12 +666,12 @@ export default function PatientOverviewPage() {
 
           <div className="bg-white p-5 rounded-3xl border border-slate-200/80 shadow-xs">
             <div className="flex items-center justify-between">
-              <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">Blood Sugar (Fasting)</span>
+              <span className="text-[11px] font-extrabold text-slate-500 uppercase tracking-wider">Blood Sugar (Fasting)</span>
               <div className="w-7 h-7 rounded-lg bg-amber-50 flex items-center justify-center text-amber-600">
                 <ArrowUpRight className="w-4 h-4" />
               </div>
             </div>
-            <div className="text-2xl font-black text-slate-900 mt-2">
+            <div className="text-2xl font-black text-slate-900 mt-2 tracking-tight tabular-nums">
               {vitals.bloodSugar} <span className="text-xs font-semibold text-slate-400">mg/dL</span>
             </div>
             <span className={`text-[11px] font-bold mt-1.5 flex items-center gap-1 ${
@@ -614,11 +692,11 @@ export default function PatientOverviewPage() {
           <div className="flex items-center justify-between mb-4">
             <div>
               <h3 className="text-base font-bold text-slate-900">7-Day Vitals & Biometric Trend</h3>
-              <p className="text-xs text-slate-400">Continuous telemetry feed from synced smart monitors & daily logs</p>
+              <p className="text-xs text-slate-500 font-medium">Continuous telemetry feed from PostgreSQL database</p>
             </div>
             <span className="text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-3 py-1 rounded-full flex items-center gap-1">
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
-              Synced Live
+              Live Database Feed
             </span>
           </div>
           <div className="h-64 relative">
@@ -626,7 +704,7 @@ export default function PatientOverviewPage() {
           </div>
         </div>
 
-        {/* Daily Medication Regimen & Doctor Prescriptions */}
+        {/* Daily Medication Regimen */}
         <div className="bg-white p-6 rounded-3xl border border-slate-200/80 shadow-xs flex flex-col justify-between">
           <div>
             <div className="flex items-center justify-between mb-1">
@@ -634,9 +712,9 @@ export default function PatientOverviewPage() {
                 <Pill className="w-4 h-4 text-purple-600" />
                 <h3 className="text-base font-bold text-slate-900">Daily Medication Regimen</h3>
               </div>
-              <span className="text-xs font-bold text-slate-400">{completedCount}/{medications.length}</span>
+              <span className="text-xs font-bold text-slate-500 tabular-nums">{completedCount}/{medications.length}</span>
             </div>
-            <p className="text-xs text-slate-400 mb-3">Syncs directly with Doctor Prescriptions & Reminders</p>
+            <p className="text-xs text-slate-500 font-medium mb-3">Syncs directly with Doctor Prescriptions & Reminders</p>
 
             <button
               onClick={() => setIsAddMedModalOpen(true)}
@@ -646,53 +724,59 @@ export default function PatientOverviewPage() {
               <span>Add Custom Dose Reminder</span>
             </button>
             
-            <div className="space-y-2.5 max-h-60 overflow-y-auto custom-scrollbar pr-1">
-              {medications.map((m) => (
-                <div
-                  key={m.id}
-                  onClick={() => handleToggleMed(m)}
-                  className={`p-3 rounded-2xl border transition-all cursor-pointer flex items-center justify-between ${
-                    m.taken 
-                      ? 'bg-emerald-50/70 border-emerald-200 text-slate-800' 
-                      : 'bg-slate-50 border-slate-200/80 hover:border-slate-300'
-                  }`}
-                >
-                  <div className="pr-2">
-                    <div className={`text-xs font-bold ${m.taken ? 'line-through text-slate-400' : 'text-slate-900'}`}>
-                      {m.name}
-                    </div>
-                    <div className="text-[11px] text-slate-500 mt-0.5">{m.schedule} • {m.meal}</div>
-                    <span className="text-[9px] font-semibold text-purple-600 block">{m.prescribedBy}</span>
-                  </div>
-                  <button
-                    type="button"
-                    className={`px-2.5 py-1 rounded-lg text-[10px] font-black tracking-wide flex items-center gap-1 transition ${
+            <div className="space-y-2.5 max-h-60 overflow-y-auto pr-1">
+              {medications.length === 0 ? (
+                <div className="text-center py-8 text-xs text-slate-400 font-medium">
+                  No active prescriptions logged in PostgreSQL for this profile.
+                </div>
+              ) : (
+                medications.map((m) => (
+                  <div
+                    key={m.id}
+                    onClick={() => handleToggleMed(m)}
+                    className={`p-3 rounded-2xl border transition-all cursor-pointer flex items-center justify-between ${
                       m.taken 
-                        ? 'bg-emerald-600 text-white shadow-xs' 
-                        : 'bg-slate-200 text-slate-700 hover:bg-slate-300'
+                        ? 'bg-emerald-50/70 border-emerald-200 text-slate-800' 
+                        : 'bg-slate-50 border-slate-200/80 hover:border-slate-300'
                     }`}
                   >
-                    {m.taken ? <CheckCircle2 className="w-3 h-3" /> : null}
-                    {m.taken ? 'TAKEN' : 'MARK'}
-                  </button>
-                </div>
-              ))}
+                    <div className="pr-2">
+                      <div className={`text-xs font-bold ${m.taken ? 'line-through text-slate-400' : 'text-slate-900'}`}>
+                        {m.name}
+                      </div>
+                      <div className="text-[11px] text-slate-500 mt-0.5 font-medium">{m.schedule} • {m.meal}</div>
+                      <span className="text-[9px] font-bold text-purple-600 block mt-0.5">{m.prescribedBy}</span>
+                    </div>
+                    <button
+                      type="button"
+                      className={`px-2.5 py-1 rounded-lg text-[10px] font-black tracking-wide flex items-center gap-1 transition ${
+                        m.taken 
+                          ? 'bg-emerald-600 text-white shadow-xs' 
+                          : 'bg-slate-200 text-slate-700 hover:bg-slate-300'
+                      }`}
+                    >
+                      {m.taken ? <CheckCircle2 className="w-3 h-3" /> : null}
+                      {m.taken ? 'TAKEN' : 'MARK'}
+                    </button>
+                  </div>
+                ))
+              )}
             </div>
           </div>
 
           <div className="mt-5 pt-4 border-t border-slate-100 flex items-center justify-between">
-            <div className="text-xs font-bold text-slate-600 flex items-center gap-1.5">
+            <div className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
               <Sparkles className="w-3.5 h-3.5 text-red-600" />
               Adherence Score
             </div>
-            <span className={`text-sm font-black ${adherencePercent >= 80 ? 'text-emerald-600' : 'text-amber-600'}`}>
+            <span className={`text-sm font-black tabular-nums ${adherencePercent >= 80 ? 'text-emerald-600' : 'text-amber-600'}`}>
               {adherencePercent}%
             </span>
           </div>
         </div>
       </div>
 
-      {/* Clinical Care Team & Next Appointments */}
+      {/* Attending Physician & Upcoming Review Cards */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <div className="bg-white p-6 rounded-3xl border border-slate-200/80 shadow-xs flex items-center justify-between">
           <div className="flex items-center space-x-4">
@@ -700,9 +784,15 @@ export default function PatientOverviewPage() {
               <Stethoscope className="w-6 h-6" />
             </div>
             <div>
-              <div className="text-[11px] font-extrabold uppercase text-slate-400 tracking-wider">Primary Attending Physician</div>
-              <h4 className="text-sm font-bold text-slate-900">Dr. Sarah Jenkins, MD</h4>
-              <p className="text-xs text-slate-500">Internal Medicine & Emergency Cardiology</p>
+              <div className="text-[10px] font-extrabold uppercase text-slate-400 tracking-wider">
+                Primary Attending Physician
+              </div>
+              <h4 className="text-sm font-bold text-slate-900">
+                {dynamicDoctorName}
+              </h4>
+              <p className="text-xs text-slate-500 font-medium">
+                {dynamicDoctorSpecialty}
+              </p>
             </div>
           </div>
           <Link
@@ -720,18 +810,24 @@ export default function PatientOverviewPage() {
               <Calendar className="w-6 h-6" />
             </div>
             <div>
-              <div className="text-[11px] font-extrabold uppercase text-slate-400 tracking-wider">Upcoming Review</div>
-              <h4 className="text-sm font-bold text-slate-900">Cardiovascular & Lipid Tele-Consult</h4>
-              <p className="text-xs text-slate-500">Friday, 10:30 AM (EST) • Virtual Bay</p>
+              <div className="text-[10px] font-extrabold uppercase text-slate-400 tracking-wider">
+                Upcoming Review / Queue
+              </div>
+              <h4 className="text-sm font-bold text-slate-900">
+                {dynamicReviewTitle}
+              </h4>
+              <p className="text-xs text-slate-500 font-medium">
+                {dynamicReviewSchedule}
+              </p>
             </div>
           </div>
-          <span className="px-3 py-1.5 rounded-xl bg-blue-50 border border-blue-200 text-blue-700 text-xs font-bold">
-            Confirmed
+          <span className="px-3 py-1.5 rounded-xl text-xs font-bold border bg-blue-50 border-blue-200 text-blue-700">
+            {opdToken?.status || 'Active in Queue'}
           </span>
         </div>
       </div>
 
-      {/* MODAL 1: LOG DAILY VITALS */}
+      {/* Modal 1: Log Daily Vitals */}
       {isLogVitalsModalOpen && (
         <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
           <div className="bg-white rounded-3xl max-w-lg w-full border border-slate-200 shadow-2xl overflow-hidden animate-in zoom-in-95 duration-200">
@@ -742,7 +838,7 @@ export default function PatientOverviewPage() {
                 </div>
                 <div>
                   <h3 className="text-base font-bold">Log Daily Health Vitals</h3>
-                  <p className="text-xs text-slate-400">Record your current blood pressure & biometric readings</p>
+                  <p className="text-xs text-slate-400 font-medium">Record current blood pressure & biometric readings into PostgreSQL</p>
                 </div>
               </div>
               <button
@@ -764,7 +860,6 @@ export default function PatientOverviewPage() {
                     required
                     value={inputSystolic}
                     onChange={(e) => setInputSystolic(e.target.value)}
-                    placeholder="120"
                     className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-red-500/20 focus:border-red-500"
                   />
                 </div>
@@ -777,7 +872,6 @@ export default function PatientOverviewPage() {
                     required
                     value={inputDiastolic}
                     onChange={(e) => setInputDiastolic(e.target.value)}
-                    placeholder="80"
                     className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-red-500/20 focus:border-red-500"
                   />
                 </div>
@@ -793,7 +887,6 @@ export default function PatientOverviewPage() {
                     required
                     value={inputHeartRate}
                     onChange={(e) => setInputHeartRate(e.target.value)}
-                    placeholder="74"
                     className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-red-500/20 focus:border-red-500"
                   />
                 </div>
@@ -806,7 +899,6 @@ export default function PatientOverviewPage() {
                     required
                     value={inputSpo2}
                     onChange={(e) => setInputSpo2(e.target.value)}
-                    placeholder="99"
                     className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-red-500/20 focus:border-red-500"
                   />
                 </div>
@@ -819,7 +911,6 @@ export default function PatientOverviewPage() {
                     required
                     value={inputBloodSugar}
                     onChange={(e) => setInputBloodSugar(e.target.value)}
-                    placeholder="104"
                     className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-red-500/20 focus:border-red-500"
                   />
                 </div>
@@ -835,10 +926,10 @@ export default function PatientOverviewPage() {
                 </button>
                 <button
                   type="submit"
-                  className="px-6 py-2.5 bg-red-600 hover:bg-red-700 text-white font-bold text-xs rounded-xl shadow-md shadow-red-600/30 transition flex items-center gap-1.5 cursor-pointer"
+                  className="px-6 py-2.5 bg-red-600 hover:bg-red-700 text-white font-bold text-xs rounded-xl shadow-md transition flex items-center gap-1.5 cursor-pointer"
                 >
                   <Check className="w-4 h-4" />
-                  Save & Sync Vitals
+                  Save to PostgreSQL
                 </button>
               </div>
             </form>
@@ -846,7 +937,7 @@ export default function PatientOverviewPage() {
         </div>
       )}
 
-      {/* ADD CUSTOM MEDICATION REMINDER MODAL */}
+      {/* Modal 2: Add Custom Medication */}
       {isAddMedModalOpen && (
         <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
           <div className="bg-white rounded-3xl max-w-md w-full border border-slate-200 shadow-2xl overflow-hidden animate-in fade-in duration-200">
@@ -857,7 +948,7 @@ export default function PatientOverviewPage() {
                 </div>
                 <div>
                   <h3 className="text-base font-bold">Add Medication Reminder</h3>
-                  <p className="text-xs text-purple-200">Set daily dose schedule and alerts</p>
+                  <p className="text-xs text-purple-200 font-medium">Save to database prescription table</p>
                 </div>
               </div>
               <button
@@ -891,7 +982,7 @@ export default function PatientOverviewPage() {
                   <select
                     value={newMedDosage}
                     onChange={(e) => setNewMedDosage(e.target.value)}
-                    className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-purple-500/20 focus:border-purple-500"
+                    className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold"
                   >
                     <option value="1 Tablet">1 Tablet</option>
                     <option value="2 Tablets">2 Tablets</option>
@@ -907,12 +998,12 @@ export default function PatientOverviewPage() {
                   <select
                     value={newMedTiming}
                     onChange={(e) => setNewMedTiming(e.target.value)}
-                    className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-purple-500/20 focus:border-purple-500"
+                    className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold"
                   >
+                    <option value="Daily">Daily</option>
                     <option value="Morning">Morning</option>
-                    <option value="Afternoon">Afternoon</option>
                     <option value="Night">Night</option>
-                    <option value="Morning, Night">Morning & Night</option>
+                    <option value="Twice Daily">Twice Daily</option>
                   </select>
                 </div>
               </div>
@@ -924,7 +1015,7 @@ export default function PatientOverviewPage() {
                 <select
                   value={newMedMeal}
                   onChange={(e) => setNewMedMeal(e.target.value)}
-                  className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-purple-500/20 focus:border-purple-500"
+                  className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold"
                 >
                   <option value="After Food">After Food</option>
                   <option value="Before Food">Before Food</option>
@@ -945,7 +1036,7 @@ export default function PatientOverviewPage() {
                   className="px-6 py-2.5 bg-purple-600 hover:bg-purple-700 text-white font-bold text-xs rounded-xl shadow-md transition flex items-center gap-1.5 cursor-pointer"
                 >
                   <Check className="w-4 h-4" />
-                  Save Dose Reminder
+                  Save to PostgreSQL
                 </button>
               </div>
             </form>

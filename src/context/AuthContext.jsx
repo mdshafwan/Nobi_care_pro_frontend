@@ -1,207 +1,269 @@
-import React, { createContext, useContext, useState, useEffect } from "react";
+import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from "react";
+
 
 const AuthContext = createContext(null);
 
-const DEFAULT_PROFILES_DB = {
-  patient: {
-    role: "patient",
-    profile: {
-      full_name: "Safan Khan",
-      national_id: "PK-99382104-A",
-      email: "safan@patient.org",
-      phone: "+1 (555) 234-5678",
-      dob: "1995-08-14",
-      gender: "Male",
-      marital_status: "Married",
-      language: "English (US)",
-      address: "742 Evergreen Terrace",
-      city: "Springfield",
-      country: "United States",
-      postal_code: "97477",
-      emergency_name: "Jane Khan",
-      emergency_phone: "+1 (555) 987-6543",
-      emergency_relation: "Spouse",
-      avatar: "https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=256&q=80"
-    },
-    patient_details: {
-      mrn: "MRN-993821",
-      blood_group: "O+",
-      height_cm: 178,
-      weight_kg: 74.5,
-      smoking_status: "never",
-      insurance_provider: "Aetna Health Care",
-      insurance_policy_number: "AET-99203810",
-      known_allergies: "Penicillin, Peanuts (Moderate)",
-      chronic_illnesses: "Hypertension (Stage 1 Controlled)",
-      current_medications: "Lisinopril 10mg PO Daily",
-      family_history: "Maternal Type 2 Diabetes; Paternal CAD"
-    },
-    workspace: "PATIENT PORTAL",
-    breadcrumb: "Patient Portal",
-    sectionHeader: "Patient Navigation",
-    roleTabTitle: "Medical & Insurance Record",
-    roleTabSubtitle: "Table: patient_details"
-  },
-  doctor: {
-    role: "doctor",
-    profile: {
-      full_name: "Dr. Sarah Jenkins",
-      national_id: "US-48291038-MD",
-      email: "sarah.jenkins@nobicare.pro",
-      phone: "+1 (555) 443-2211",
-      dob: "1982-11-04",
-      gender: "Female",
-      marital_status: "Single",
-      language: "English, Spanish",
-      address: "100 Medical Center Way, Suite 4B",
-      city: "Boston",
-      country: "United States",
-      postal_code: "02115",
-      emergency_name: "Hospital Command Dispatch",
-      emergency_phone: "+1 (555) 443-9900",
-      emergency_relation: "Hospital Admin",
-      avatar: "https://images.unsplash.com/photo-1612349317150-e413f6a5b16d?auto=format&fit=crop&w=256&q=80"
-    },
-    clinician_details: {
-      license_number: "DOC-482910",
-      specialization: "Emergency Medicine & Acute Resuscitation",
-      department: "Emergency Medicine (ED)",
-      years_of_experience: 14,
-      qualification: "MD, Board Certified Emergency Medicine",
-      employment_type: "full_time",
-      languages_spoken: "English, Spanish, French",
-      bio: "Lead Attending Physician overseeing agentic AI triage protocols, diagnostic validation, and acute resuscitation pipelines."
-    },
-    workspace: "CLINICAL WORKSPACE",
-    breadcrumb: "Clinical Workspace",
-    sectionHeader: "Clinical Workspace",
-    roleTabTitle: "Clinician Practice Credentials",
-    roleTabSubtitle: "Table: clinician_details"
-  },
-  admin: {
-    role: "admin",
-    profile: {
-      full_name: "Alexander Vance",
-      national_id: "US-00194811-IT",
-      email: "alexander@nobicare.pro",
-      phone: "+1 (555) 999-0000",
-      dob: "1978-05-20",
-      gender: "Male",
-      marital_status: "Married",
-      language: "English (US)",
-      address: "500 Enterprise Blvd, Suite 100",
-      city: "New York",
-      country: "United States",
-      postal_code: "10001",
-      emergency_name: "IT Infrastructure Support",
-      emergency_phone: "+1 (555) 999-1111",
-      emergency_relation: "IT Operations",
-      avatar: "https://images.unsplash.com/photo-1472099645785-5658abf4ff4e?auto=format&fit=crop&w=256&q=80"
-    },
-    admin_details: {
-      employee_id: "ADM-001948",
-      job_title: "Chief Health Information Officer",
-      department: "Executive Administration",
-      access_level: "super_admin"
-    },
-    workspace: "ADMINISTRATION",
-    breadcrumb: "Administrative Command",
-    sectionHeader: "Administration",
-    roleTabTitle: "Governance & Access Rights",
-    roleTabSubtitle: "Table: admin_details"
-  }
+
+const VALID_ROLES = ["patient", "receptionist", "doctor", "admin", "super_admin"];
+
+
+// Old demo-data keys from the mock version. Removed once on load.
+const LEGACY_DEMO_KEYS = ["hospital_profiles_db", "nobi_profiles_db"];
+
+
+const ROLE_LABELS = {
+  patient: "Patient",
+  receptionist: "Front Desk",
+  doctor: "Attending MD",
+  admin: "System Admin",
+  super_admin: "Super Admin",
 };
 
+
+function readJSON(key, fallback = null) {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+
+function getName(u) {
+  return u?.fullName || u?.full_name || u?.name || "";
+}
+
+
+function getStaffId(u) {
+  return (
+    u?.staffOrMrnId ||
+    u?.staff_or_mrn_id ||
+    u?.badgeId ||
+    u?.badge_id ||
+    u?.mrn ||
+    u?.MRN ||
+    null
+  );
+}
+
+
 export function AuthProvider({ children }) {
-  const [profilesDB, setProfilesDB] = useState(() => {
-    const saved = localStorage.getItem("nobi_profiles_db");
-    return saved ? JSON.parse(saved) : DEFAULT_PROFILES_DB;
+  const [token, setToken] = useState(() => {
+    return localStorage.getItem("nobicare_token") || localStorage.getItem("hospital_access_token") || null;
   });
+
 
   const [activeRoleView, setActiveRoleView] = useState(() => {
-    return localStorage.getItem("medmind_role") || "patient";
+    const hasToken = localStorage.getItem("nobicare_token") || localStorage.getItem("hospital_access_token");
+    const stored = localStorage.getItem("medmind_role");
+    return hasToken && VALID_ROLES.includes(stored) ? stored : null;
   });
 
+
+  const [activeUser, setActiveUser] = useState(() => readJSON("hospital_active_user", null));
+
+
+  // One-time cleanup of the old mock data
   useEffect(() => {
-    localStorage.setItem("nobi_profiles_db", JSON.stringify(profilesDB));
-    localStorage.setItem("medmind_role", activeRoleView);
-  }, [profilesDB, activeRoleView]);
+    LEGACY_DEMO_KEYS.forEach((key) => localStorage.removeItem(key));
+  }, []);
 
-  const currentRoleData = profilesDB[activeRoleView] || profilesDB.patient;
-  
-  // Creates normalized user object with both name and full_name
-  const currentUser = {
-    ...currentRoleData.profile,
-    name: currentRoleData.profile?.full_name || "User",
-    role: activeRoleView,
-    badge: activeRoleView === 'patient' 
-      ? `Patient • ${currentRoleData.patient_details?.mrn || 'MRN-993821'}` 
-      : activeRoleView === 'doctor' 
-      ? `Attending MD • ${currentRoleData.clinician_details?.license_number || 'DOC-482910'}` 
-      : `System Admin • ${currentRoleData.admin_details?.employee_id || 'ADM-001948'}`,
-    id: activeRoleView === 'patient' 
-      ? currentRoleData.patient_details?.mrn 
-      : activeRoleView === 'doctor' 
-      ? currentRoleData.clinician_details?.license_number 
-      : currentRoleData.admin_details?.employee_id
-  };
 
-  const switchWorkspace = (role) => {
+  // Keep session keys in sync
+  useEffect(() => {
+    if (activeRoleView) {
+      localStorage.setItem("medmind_role", activeRoleView);
+    } else {
+      localStorage.removeItem("medmind_role");
+    }
+  }, [activeRoleView]);
+
+
+  useEffect(() => {
+    if (activeUser) {
+      localStorage.setItem("hospital_active_user", JSON.stringify(activeUser));
+    } else {
+      localStorage.removeItem("hospital_active_user");
+    }
+  }, [activeUser]);
+
+
+  // Role-specific details, built only from the live user
+  const currentRoleData = useMemo(() => {
+    if (!activeRoleView) return null;
+
+
+    const u = activeUser || {};
+    const name = getName(u);
+    const staffId = getStaffId(u);
+    const mrn = u.mrn || u.MRN || null;
+
+
+    const profile = {
+      full_name: name,
+      email: u.email || "",
+      phone: u.phone || "",
+      dob: u.dob || "",
+      gender: u.gender || "",
+      avatar: u.avatar || null,
+    };
+
+
+    const base = { role: activeRoleView, profile };
+
+
+    switch (activeRoleView) {
+      case "patient":
+        return {
+          ...base,
+          patient_details: {
+            mrn,
+            blood_group: u.bloodGroup || u.blood_group || "",
+            allergies: u.allergies || "",
+            emergency_contact: u.emergencyContact || u.emergency_contact || "",
+          },
+        };
+      case "doctor":
+        return {
+          ...base,
+          clinician_details: {
+            license_number: staffId,
+            department: u.department || "",
+            chamber: u.chamber || "",
+            consultation_fee: u.opdFee ?? u.opd_fee ?? null,
+          },
+        };
+      case "admin":
+        return {
+          ...base,
+          admin_details: { employee_id: staffId, department: u.department || "" },
+        };
+      case "super_admin":
+        return {
+          ...base,
+          super_admin_details: { employee_id: staffId },
+        };
+      case "receptionist":
+        return {
+          ...base,
+          receptionist_details: { desk_id: staffId },
+        };
+      default:
+        return base;
+    }
+  }, [activeRoleView, activeUser]);
+
+
+  // Live user object used by the header, sidebar, and pages
+  const currentUser = useMemo(() => {
+    if (!activeRoleView) return null;
+
+
+    const u = activeUser || {};
+    const name = getName(u) || "User";
+    const staffId = getStaffId(u);
+    const mrn = u.mrn || u.MRN || null;
+    const roleLabel = ROLE_LABELS[activeRoleView] || "Staff";
+
+
+    return {
+      ...u,
+      name,
+      full_name: name,
+      role: activeRoleView,
+      email: u.email || "",
+      phone: u.phone || "",
+      mrn,
+      badgeId: staffId,
+      avatar: u.avatar || null,
+      badge: `${roleLabel} • ${activeRoleView === "patient" ? mrn || "—" : staffId || "—"}`,
+      id: activeRoleView === "patient" ? mrn : staffId,
+    };
+  }, [activeUser, activeRoleView]);
+
+
+  // Compatibility shim: pages that read profilesDB[role] get the live role data
+  const profilesDB = useMemo(() => {
+    if (!activeRoleView || !currentRoleData) return {};
+    return { [activeRoleView]: currentRoleData };
+  }, [activeRoleView, currentRoleData]);
+
+
+  // Store the real backend login result
+  const login = useCallback((role, authToken, userPayload) => {
     const cleanRole = (role || "").trim().toLowerCase();
-    if (profilesDB[cleanRole]) {
-      setActiveRoleView(cleanRole);
-      localStorage.setItem("medmind_role", cleanRole);
-    }
-  };
 
-  const login = (roleOrUsername, password) => {
-    const key = (roleOrUsername || "").trim().toLowerCase();
-    if (profilesDB[key]) {
-      switchWorkspace(key);
-      return { success: true, user: profilesDB[key].profile };
-    }
-    if (key === "safan" && (password === "safan@123" || !password)) {
-      switchWorkspace("patient");
-      return { success: true, user: profilesDB.patient.profile };
-    }
-    if (key === "doctor" && (password === "doctor123" || !password)) {
-      switchWorkspace("doctor");
-      return { success: true, user: profilesDB.doctor.profile };
-    }
-    if (key === "admin" && (password === "admin123" || !password)) {
-      switchWorkspace("admin");
-      return { success: true, user: profilesDB.admin.profile };
-    }
-    return { success: false, error: "Invalid credentials." };
-  };
 
-  const logout = () => {
+    if (!VALID_ROLES.includes(cleanRole) || !authToken) {
+      return { success: false, error: "Invalid login response." };
+    }
+
+
+    const payload = userPayload || {};
+
+
+    setToken(authToken);
+    setActiveRoleView(cleanRole);
+    setActiveUser(payload);
+
+
+    localStorage.setItem("nobicare_token", authToken);
+    localStorage.setItem("hospital_access_token", authToken);
+    localStorage.setItem("nobicare_role", cleanRole);
+
+
+    const mrn = payload.mrn || payload.MRN;
+    if (cleanRole === "patient" && mrn) {
+      localStorage.setItem("hospital_active_patient_mrn", mrn);
+    } else {
+      localStorage.removeItem("hospital_active_patient_mrn");
+    }
+
+
+    return { success: true, user: payload };
+  }, []);
+
+
+  const logout = useCallback(() => {
+    localStorage.removeItem("nobicare_token");
+    localStorage.removeItem("hospital_access_token");
+    localStorage.removeItem("nobicare_role");
     localStorage.removeItem("medmind_role");
-    setActiveRoleView("patient");
-  };
+    localStorage.removeItem("hospital_active_user");
+    localStorage.removeItem("hospital_active_patient_mrn");
+    setToken(null);
+    setActiveRoleView(null);
+    setActiveUser(null);
+  }, []);
 
-  const updateCurrentRoleProfile = (updatedProfile, updatedDetails) => {
-    setProfilesDB((prev) => {
-      const current = prev[activeRoleView];
-      const detailsKey = 
-        activeRoleView === "patient" ? "patient_details" :
-        activeRoleView === "doctor" ? "clinician_details" : "admin_details";
 
-      return {
-        ...prev,
-        [activeRoleView]: {
-          ...current,
-          profile: { ...current.profile, ...updatedProfile },
-          [detailsKey]: { ...current[detailsKey], ...updatedDetails }
-        }
-      };
-    });
-  };
+  // UI-only view switch, limited to valid roles. Real permissions are enforced by the backend.
+  const switchWorkspace = useCallback((role) => {
+    const cleanRole = (role || "").trim().toLowerCase();
+    if (VALID_ROLES.includes(cleanRole) && token) {
+      setActiveRoleView(cleanRole);
+    }
+  }, [token]);
+
+
+  // Merge profile edits into the live user (in memory and localStorage)
+  const updateCurrentRoleProfile = useCallback((updatedProfile, updatedDetails) => {
+    if (!activeRoleView) return;
+    setActiveUser((prev) => ({
+      ...(prev || {}),
+      ...(updatedProfile || {}),
+      ...(updatedDetails || {}),
+    }));
+  }, [activeRoleView]);
+
 
   return (
     <AuthContext.Provider
       value={{
-        user: currentUser, // Alias so both useAuth().user and useAuth().currentUser work!
+        token,
+        isAuthenticated: !!token,
+        user: currentUser,
         currentUser,
         currentRoleData,
         profilesDB,
@@ -209,13 +271,14 @@ export function AuthProvider({ children }) {
         login,
         logout,
         switchWorkspace,
-        updateCurrentRoleProfile
+        updateCurrentRoleProfile,
       }}
     >
       {children}
     </AuthContext.Provider>
   );
 }
+
 
 export function useAuth() {
   const context = useContext(AuthContext);
