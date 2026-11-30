@@ -1,6 +1,13 @@
 import axios from 'axios';
 
+// lazy loading
+// env live url 
+// cors add --> (frontend to backend connectivity checking dude) verification 
+
+
+
 const API_BASE_URL = 'http://localhost:8000';
+
 
 const apiClient = axios.create({
   baseURL: API_BASE_URL,
@@ -10,12 +17,14 @@ const apiClient = axios.create({
   timeout: 10000,
 });
 
+
 // Automatic Bearer Token Interceptor
 apiClient.interceptors.request.use(
   (config) => {
     const token =
       localStorage.getItem('nobicare_token') ||
       localStorage.getItem('hospital_access_token');
+
 
     // Send valid JWT token to FastAPI
     if (token && !token.startsWith('local-')) {
@@ -25,6 +34,7 @@ apiClient.interceptors.request.use(
   },
   (error) => Promise.reject(error)
 );
+
 
 // Response Interceptor for Error Handling
 apiClient.interceptors.response.use(
@@ -37,11 +47,13 @@ apiClient.interceptors.response.use(
   }
 );
 
+
 // 1. Authentication Services
 export const authService = {
   login: async (arg1, arg2) => {
     let username = '';
     let password = '';
+
 
     if (typeof arg1 === 'object' && arg1 !== null) {
       username = arg1.username || arg1.identifier;
@@ -51,14 +63,17 @@ export const authService = {
       password = arg2;
     }
 
+
     const payload = {
       username: (username || '').trim(),
       password: (password || '').trim(),
     };
 
+
     const response = await apiClient.post('/api/auth/login', payload);
     const data = response.data;
     const token = data.accessToken || data.access_token || data.token;
+
 
     if (token) {
       localStorage.setItem('nobicare_token', token);
@@ -68,6 +83,7 @@ export const authService = {
         localStorage.setItem('hospital_active_user', JSON.stringify(data.user));
       }
     }
+
 
     return data;
   },
@@ -90,6 +106,7 @@ export const authService = {
     localStorage.removeItem('hospital_active_user');
   },
 };
+
 
 // 2. Queue & OPD Token Services
 export const queueService = {
@@ -161,6 +178,7 @@ export const queueService = {
   },
 };
 
+
 // 3. Clinical, Vitals & Prescription Services
 export const clinicalService = {
   getPatientEncounters: async (mrn) => {
@@ -223,6 +241,7 @@ export const clinicalService = {
   },
 };
 
+
 // 4. AI & Diagnostics Services
 export const aiService = {
   predictDifferential: async (symptomsPayload) => {
@@ -273,6 +292,7 @@ export const aiService = {
   },
 };
 
+
 // 5. Operations & Resource Services
 export const opsService = {
   getHospitalKpis: async () => {
@@ -303,16 +323,16 @@ export const opsService = {
     const response = await apiClient.get('/api/ops/beds');
     return response.data;
   },
-  assignBed: async (bedData) => {
-    const response = await apiClient.post('/api/ops/beds/assign', bedData);
-    return response.data;
-  },
   releaseBed: async (bedId) => {
     const response = await apiClient.post(`/api/ops/beds/release/${bedId}`);
     return response.data;
   },
   getPatientAdmission: async (mrn) => {
     const response = await apiClient.get(`/api/ops/admissions/patient/${mrn}`);
+    return response.data;
+  },
+  getActiveAdmissions: async () => {
+    const response = await apiClient.get('/api/ops/admissions/active');
     return response.data;
   },
   getOpdTokens: async () => {
@@ -323,6 +343,66 @@ export const opsService = {
     const response = await apiClient.get('/api/ops/financial-ledger');
     return response.data;
   },
+
+
+  // Admissions (doctor only for writes and orders)
+  // One-step admit: admission + consultation + deposit + orders + tests + token close
+  admitPatient: async (admitData) => {
+    const response = await apiClient.post('/api/ops/admissions/admit', admitData);
+    return response.data;
+  },
+  getAdmissionHistory: async (mrn) => {
+    const response = await apiClient.get(`/api/ops/admissions/history/${mrn}`);
+    return response.data;
+  },
+  getAdmissionOrders: async (admissionId) => {
+    const response = await apiClient.get(
+      `/api/ops/admissions/${admissionId}/orders`
+    );
+    return response.data;
+  },
+  addAdmissionOrder: async (admissionId, orderData) => {
+    const response = await apiClient.post(
+      `/api/ops/admissions/${admissionId}/orders`,
+      orderData
+    );
+    return response.data;
+  },
+  stopAdmissionOrder: async (orderId) => {
+    const response = await apiClient.post(
+      `/api/ops/admissions/orders/${orderId}/stop`
+    );
+    return response.data;
+  },
+  getAdmissionBill: async (admissionId) => {
+    const response = await apiClient.get(
+      `/api/ops/admissions/${admissionId}/bill`
+    );
+    return response.data;
+  },
+  getPriceList: async (itemType) => {
+    const params = itemType ? { item_type: itemType } : {};
+    const response = await apiClient.get('/api/ops/price-list', { params });
+    return response.data;
+  },
 };
+
+
+// 6. Symptom Checker Masters (pick-only lists for diagnoses and symptoms)
+export const mastersService = {
+  getDiseases: async (q = '') => {
+    const response = await apiClient.get('/api/masters/diseases', {
+      params: { q },
+    });
+    return response.data;
+  },
+  getSymptoms: async (q = '') => {
+    const response = await apiClient.get('/api/masters/symptoms', {
+      params: { q },
+    });
+    return response.data;
+  },
+};
+
 
 export default apiClient;

@@ -16,14 +16,14 @@ import {
   Filler
 } from 'chart.js';
 import { Line } from 'react-chartjs-2';
-import { 
-  Activity, 
-  Heart, 
-  Droplet, 
-  ArrowUpRight, 
-  CheckCircle2, 
-  Stethoscope, 
-  FileText, 
+import {
+  Activity,
+  Heart,
+  Droplet,
+  ArrowUpRight,
+  CheckCircle2,
+  Stethoscope,
+  FileText,
   Calendar,
   Sparkles,
   Bed,
@@ -40,6 +40,7 @@ import {
   RefreshCw
 } from 'lucide-react';
 
+
 ChartJS.register(
   CategoryScale,
   LinearScale,
@@ -51,19 +52,33 @@ ChartJS.register(
   Filler
 );
 
+
+// Tokens that still need attention. COMPLETED and CANCELLED are never shown.
+const ACTIVE_TOKEN_STATUSES = ['WAITING', 'IN_CONSULTATION', 'DISPATCHED_TO_ER', 'EMERGENCY'];
+
+const normalizeStatus = (value) =>
+  String(value || '').trim().toUpperCase().replace(/\s+/g, '_');
+
+const formatRupees = (value) =>
+  `₹${Number(value || 0).toLocaleString('en-IN', { maximumFractionDigits: 0 })}`;
+
+
 export default function PatientOverviewPage() {
   const { user, currentUser } = useAuth();
   const clinicalContext = useClinical();
   const { showToast } = useToast();
   const navigate = useNavigate();
 
+
   const [isSyncing, setIsSyncing] = useState(false);
 
-  // Dynamic Patient Profile from JWT Auth State
+
+  // Patient profile from the auth state. No demo fallback for MRN or name.
   const activeUser = currentUser || user;
-  const mrn = activeUser?.staffOrMrnId || activeUser?.mrn || 'MRN-459220';
-  const fullName = activeUser?.fullName || activeUser?.name || 'Safan Khan';
+  const mrn = activeUser?.staffOrMrnId || activeUser?.mrn || '';
+  const fullName = activeUser?.fullName || activeUser?.name || 'Patient';
   const firstName = fullName.split(' ')[0] || fullName;
+
 
   // Real Database States
   const [admissionInfo, setAdmissionInfo] = useState(null);
@@ -72,7 +87,7 @@ export default function PatientOverviewPage() {
   const [latestEncounter, setLatestEncounter] = useState(null);
   const [medications, setMedications] = useState([]);
   const [vitalsHistory, setVitalsHistory] = useState([]);
-  
+
   const [vitals, setVitals] = useState({
     systolic: 120,
     diastolic: 80,
@@ -82,6 +97,7 @@ export default function PatientOverviewPage() {
     lastUpdated: 'Live Monitor'
   });
 
+
   // Modal States
   const [isLogVitalsModalOpen, setIsLogVitalsModalOpen] = useState(false);
   const [inputSystolic, setInputSystolic] = useState('120');
@@ -90,49 +106,71 @@ export default function PatientOverviewPage() {
   const [inputSpo2, setInputSpo2] = useState('98');
   const [inputBloodSugar, setInputBloodSugar] = useState('98');
 
+
   const [isAddMedModalOpen, setIsAddMedModalOpen] = useState(false);
   const [newMedName, setNewMedName] = useState('');
   const [newMedDosage, setNewMedDosage] = useState('1 Tablet');
   const [newMedTiming, setNewMedTiming] = useState('Daily');
   const [newMedMeal, setNewMedMeal] = useState('After Food');
 
-  // Load all live data directly from PostgreSQL via FastAPI
+
+  // Active token only. The server returns only this patient's rows for patient
+  // accounts, and this filter keeps completed or cancelled rows out of the banner.
+  const syncActiveToken = useCallback(async () => {
+    if (!mrn) {
+      setOpdToken(null);
+      return;
+    }
+
+    try {
+      const rows = await queueService.getActiveQueue();
+      const list = Array.isArray(rows) ? rows : [];
+
+      const mine = list.filter(
+        (item) =>
+          String(item.mrn || '') === String(mrn) &&
+          ACTIVE_TOKEN_STATUSES.includes(normalizeStatus(item.status))
+      );
+
+      const latestItem = mine[mine.length - 1];
+
+      if (latestItem && (latestItem.tokenNumber || latestItem.token)) {
+        setOpdToken({
+          token: latestItem.tokenNumber || latestItem.token,
+          department: latestItem.department || 'Internal Medicine',
+          room: latestItem.room || latestItem.chamber || 'Room 302',
+          doctor: latestItem.doctorName || latestItem.doctor || 'Dr. Sarah Jenkins, MD',
+          priority: latestItem.priority || 'Routine',
+          time: latestItem.tokenIssuedAt || latestItem.time || 'Live Queue',
+          status: latestItem.status || 'WAITING',
+          fee: latestItem.fee || latestItem.consultationFee || 0
+        });
+      } else {
+        setOpdToken(null);
+      }
+    } catch (err) {
+      // Keep the last known state if the request fails.
+      console.warn('Active token sync failed:', err);
+    }
+  }, [mrn]);
+
+
+  // Load the rest of the patient record from PostgreSQL via FastAPI
   const syncWithBackend = useCallback(async () => {
     if (!mrn) return;
     setIsSyncing(true);
 
+
     try {
-      const [queueRes, encountersRes, bedsRes, vitalsRes, rxsRes, admissionRes] = await Promise.allSettled([
-        queueService.getPatientQueue(mrn),
+      const [encountersRes, vitalsRes, rxsRes, admissionRes] = await Promise.allSettled([
         clinicalService.getPatientEncounters(mrn),
-        opsService.getBeds(),
         clinicalService.getPatientVitals(mrn),
         clinicalService.getPatientPrescriptions(mrn),
         opsService.getPatientAdmission(mrn)
       ]);
 
-      // 1. Live OPD Queue Token
-      if (queueRes.status === 'fulfilled' && queueRes.value) {
-        const rawQueue = queueRes.value;
-        const queueData = Array.isArray(rawQueue) ? rawQueue : (rawQueue.data || (rawQueue.tokenNumber ? [rawQueue] : []));
-        if (queueData.length > 0) {
-          const latestItem = queueData[queueData.length - 1];
-          if (latestItem.tokenNumber || latestItem.token) {
-            setOpdToken({
-              token: latestItem.tokenNumber || latestItem.token,
-              department: latestItem.department || 'Internal Medicine',
-              room: latestItem.room || latestItem.chamber || 'Room 302',
-              doctor: latestItem.doctorName || latestItem.doctor || 'Dr. Sarah Jenkins, MD',
-              priority: latestItem.priority || 'Routine',
-              time: latestItem.tokenIssuedAt || latestItem.time || 'Live Queue',
-              status: latestItem.status || 'WAITING',
-              fee: latestItem.fee || latestItem.consultationFee || 50
-            });
-          }
-        }
-      }
 
-      // 2. Clinical Encounters
+      // 1. Clinical Encounters
       if (encountersRes.status === 'fulfilled' && encountersRes.value) {
         const encounters = Array.isArray(encountersRes.value) ? encountersRes.value : [];
         if (encounters.length > 0) {
@@ -140,7 +178,8 @@ export default function PatientOverviewPage() {
         }
       }
 
-      // 3. Live 7-Day Vitals Progression from PostgreSQL
+
+      // 2. Live 7-Day Vitals Progression from PostgreSQL
       if (vitalsRes.status === 'fulfilled' && Array.isArray(vitalsRes.value) && vitalsRes.value.length > 0) {
         const records = vitalsRes.value;
         const latest = records[records.length - 1];
@@ -160,12 +199,14 @@ export default function PatientOverviewPage() {
         setInputBloodSugar(String(latest.bloodSugar));
       }
 
-      // 4. Prescriptions from PostgreSQL
+
+      // 3. Prescriptions from PostgreSQL
       if (rxsRes.status === 'fulfilled' && Array.isArray(rxsRes.value)) {
         setMedications(rxsRes.value);
       }
 
-      // 5. Inpatient Admission / Bed Release Status from PostgreSQL
+
+      // 4. Inpatient Admission / Bed Release Status from PostgreSQL
       if (admissionRes.status === 'fulfilled' && admissionRes.value) {
         setAdmissionInfo(admissionRes.value);
       } else {
@@ -187,9 +228,20 @@ export default function PatientOverviewPage() {
     }
   }, [mrn, opdToken?.doctor]);
 
+
+  // Full record once on open
   useEffect(() => {
     syncWithBackend();
   }, [syncWithBackend]);
+
+
+  // Active token every 5 seconds, so a new token appears without a manual refresh
+  useEffect(() => {
+    syncActiveToken();
+    const intervalId = setInterval(syncActiveToken, 5000);
+    return () => clearInterval(intervalId);
+  }, [syncActiveToken]);
+
 
   // Handle Mark Medication Taken (Direct PostgreSQL update)
   const handleToggleMed = async (med) => {
@@ -207,10 +259,12 @@ export default function PatientOverviewPage() {
     }
   };
 
+
   // Handle Add Custom Medication (Direct PostgreSQL write)
   const handleAddCustomMedication = async (e) => {
     e.preventDefault();
     if (!newMedName.trim()) return;
+
 
     try {
       const created = await clinicalService.addPatientPrescription({
@@ -230,6 +284,7 @@ export default function PatientOverviewPage() {
     }
   };
 
+
   // Handle Log Vitals (Direct PostgreSQL write)
   const handleSaveVitals = async (e) => {
     e.preventDefault();
@@ -243,6 +298,7 @@ export default function PatientOverviewPage() {
         bloodSugar: Number(inputBloodSugar) || 98
       });
 
+
       setVitals({
         systolic: newRecord.systolic,
         diastolic: newRecord.diastolic,
@@ -252,6 +308,7 @@ export default function PatientOverviewPage() {
         lastUpdated: newRecord.lastUpdated
       });
 
+
       setVitalsHistory((prev) => [...prev, newRecord]);
       setIsLogVitalsModalOpen(false);
       showToast('Biometrics updated: Your vitals have been logged to PostgreSQL!', 'success');
@@ -259,6 +316,7 @@ export default function PatientOverviewPage() {
       showToast('Failed to save vitals to database', 'error');
     }
   };
+
 
   // Dynamic 7-Day Chart Trend from Real PostgreSQL History
   const chartData = useMemo(() => {
@@ -298,6 +356,7 @@ export default function PatientOverviewPage() {
       };
     }
 
+
     return {
       labels: ['Today'],
       datasets: [
@@ -320,6 +379,7 @@ export default function PatientOverviewPage() {
       ]
     };
   }, [vitalsHistory, vitals]);
+
 
   const chartOptions = {
     responsive: true,
@@ -348,20 +408,24 @@ export default function PatientOverviewPage() {
     }
   };
 
+
   const completedCount = medications.filter((m) => m.taken).length;
   const adherencePercent = medications.length > 0 ? Math.round((completedCount / medications.length) * 100) : 100;
 
-  // Fully Dynamic Attending Physician & Review Calculations
+
+  // Attending Physician & Review Calculations
   const dynamicDoctorName =
     latestEncounter?.lastDoctorName ||
     opdToken?.doctor ||
     admissionInfo?.attendingPhysician ||
     'Dr. Sarah Jenkins, MD';
 
+
   const dynamicDoctorSpecialty =
     latestEncounter?.specialty ||
     opdToken?.department ||
     'Internal Medicine & Acute Care';
+
 
   const dynamicReviewTitle = opdToken?.department
     ? `${opdToken.department} Consultation (${opdToken.room || 'Room 302'})`
@@ -369,24 +433,26 @@ export default function PatientOverviewPage() {
     ? `Follow-up: ${latestEncounter.primaryDiagnosis}`
     : 'General Health Follow-up';
 
+
   const dynamicReviewSchedule = opdToken?.token
     ? `Token #${opdToken.token} • ${opdToken.status || 'Active in Queue'}`
     : 'Walk-in & Digital Token Available';
 
+
   return (
     <div className="space-y-6 antialiased font-['Plus_Jakarta_Sans',sans-serif] text-slate-900">
-      
+
       {/* Welcome Banner */}
       <div className="bg-gradient-to-r from-[#0b1329] via-[#0f172a] to-[#3b0d11] rounded-3xl p-7 text-white flex flex-col lg:flex-row items-start lg:items-center justify-between gap-6 shadow-xl border border-slate-800 relative overflow-hidden">
         <div className="absolute top-0 right-0 w-96 h-96 bg-red-600/10 rounded-full blur-3xl pointer-events-none" />
-        
+
         <div className="relative z-10">
           <div className="flex items-center gap-2 mb-2 flex-wrap">
             <span className="text-[10px] font-extrabold uppercase tracking-widest text-red-400 bg-red-950/80 px-2.5 py-0.5 rounded-full border border-red-800/60">
               Personal Health Intelligence
             </span>
             <span className="text-xs font-bold text-slate-300 bg-white/10 px-2.5 py-0.5 rounded-full tabular-nums">
-              MRN: {mrn}
+              MRN: {mrn || '—'}
             </span>
             {isSyncing && (
               <span className="text-[10px] font-bold text-teal-300 bg-teal-950/80 px-2.5 py-0.5 rounded-full border border-teal-800/60 flex items-center gap-1">
@@ -428,7 +494,8 @@ export default function PatientOverviewPage() {
         </div>
       </div>
 
-      {/* Live OPD Queue Intake Banner */}
+
+      {/* Live OPD Queue Intake Banner (active tokens only) */}
       {opdToken && (
         <div className="rounded-3xl p-6 border shadow-sm transition bg-gradient-to-r from-blue-500/10 via-blue-500/5 to-white border-blue-300 ring-2 ring-blue-500/10 animate-in fade-in duration-300">
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-5">
@@ -458,7 +525,7 @@ export default function PatientOverviewPage() {
             <div className="flex items-center gap-3 self-end sm:self-auto">
               <div className="text-right hidden sm:block">
                 <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Consultation Fee</span>
-                <span className="text-sm font-black text-slate-900 tabular-nums">${opdToken.fee} Paid</span>
+                <span className="text-sm font-black text-slate-900 tabular-nums">{formatRupees(opdToken.fee)} Paid</span>
               </div>
               <Link
                 to="/care-messages"
@@ -471,6 +538,7 @@ export default function PatientOverviewPage() {
           </div>
         </div>
       )}
+
 
       {/* Emergency Triage Pending Banner */}
       {triageStatus && !admissionInfo?.isAdmitted && (
@@ -516,6 +584,7 @@ export default function PatientOverviewPage() {
         </div>
       )}
 
+
       {/* Dynamic Admission Banner */}
       {admissionInfo && !triageStatus && (
         <div className={`rounded-3xl p-6 border shadow-sm transition flex flex-col md:flex-row md:items-center justify-between gap-5 ${
@@ -546,8 +615,8 @@ export default function PatientOverviewPage() {
               </div>
 
               <h3 className="text-base font-bold text-slate-900">
-                {admissionInfo.isAdmitted 
-                  ? `${admissionInfo.ward} • ${admissionInfo.bed}` 
+                {admissionInfo.isAdmitted
+                  ? `${admissionInfo.ward} • ${admissionInfo.bed}`
                   : 'No Active Inpatient Hospitalization'}
               </h3>
 
@@ -587,6 +656,7 @@ export default function PatientOverviewPage() {
         </div>
       )}
 
+
       {/* Vitals KPI Row with "Log Vitals" Action Header */}
       <div className="space-y-3">
         <div className="flex items-center justify-between">
@@ -623,7 +693,7 @@ export default function PatientOverviewPage() {
             <span className={`text-[11px] font-bold mt-1.5 flex items-center gap-1 ${
               vitals.systolic > 140 ? 'text-red-600' : 'text-emerald-600'
             }`}>
-              <CheckCircle2 className="w-3.5 h-3.5" /> 
+              <CheckCircle2 className="w-3.5 h-3.5" />
               {vitals.systolic > 140 ? 'Stage 2 Hypertension Flag' : 'Optimal Clinical Range'}
             </span>
           </div>
@@ -641,7 +711,7 @@ export default function PatientOverviewPage() {
             <span className={`text-[11px] font-bold mt-1.5 flex items-center gap-1 ${
               vitals.heartRate > 100 ? 'text-amber-600' : 'text-emerald-600'
             }`}>
-              <CheckCircle2 className="w-3.5 h-3.5" /> 
+              <CheckCircle2 className="w-3.5 h-3.5" />
               {vitals.heartRate > 100 ? 'Tachycardia Alert' : 'Normal Sinus Rhythm'}
             </span>
           </div>
@@ -659,7 +729,7 @@ export default function PatientOverviewPage() {
             <span className={`text-[11px] font-bold mt-1.5 flex items-center gap-1 ${
               vitals.spo2 < 95 ? 'text-red-600' : 'text-emerald-600'
             }`}>
-              <CheckCircle2 className="w-3.5 h-3.5" /> 
+              <CheckCircle2 className="w-3.5 h-3.5" />
               {vitals.spo2 < 95 ? 'Hypoxemia Caution' : 'Healthy Room Air'}
             </span>
           </div>
@@ -677,16 +747,17 @@ export default function PatientOverviewPage() {
             <span className={`text-[11px] font-bold mt-1.5 flex items-center gap-1 ${
               vitals.bloodSugar > 125 ? 'text-red-600' : 'text-emerald-600'
             }`}>
-              <CheckCircle2 className="w-3.5 h-3.5" /> 
+              <CheckCircle2 className="w-3.5 h-3.5" />
               {vitals.bloodSugar > 125 ? 'Elevated Glycemic Alert' : 'Target Glycemic Index'}
             </span>
           </div>
         </div>
       </div>
 
+
       {/* Charts & Medication Row */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        
+
         {/* 7-Day Vitals Trend */}
         <div className="lg:col-span-2 bg-white p-6 rounded-3xl border border-slate-200/80 shadow-xs">
           <div className="flex items-center justify-between mb-4">
@@ -723,7 +794,7 @@ export default function PatientOverviewPage() {
               <Plus className="w-3.5 h-3.5" />
               <span>Add Custom Dose Reminder</span>
             </button>
-            
+
             <div className="space-y-2.5 max-h-60 overflow-y-auto pr-1">
               {medications.length === 0 ? (
                 <div className="text-center py-8 text-xs text-slate-400 font-medium">
@@ -735,8 +806,8 @@ export default function PatientOverviewPage() {
                     key={m.id}
                     onClick={() => handleToggleMed(m)}
                     className={`p-3 rounded-2xl border transition-all cursor-pointer flex items-center justify-between ${
-                      m.taken 
-                        ? 'bg-emerald-50/70 border-emerald-200 text-slate-800' 
+                      m.taken
+                        ? 'bg-emerald-50/70 border-emerald-200 text-slate-800'
                         : 'bg-slate-50 border-slate-200/80 hover:border-slate-300'
                     }`}
                   >
@@ -750,8 +821,8 @@ export default function PatientOverviewPage() {
                     <button
                       type="button"
                       className={`px-2.5 py-1 rounded-lg text-[10px] font-black tracking-wide flex items-center gap-1 transition ${
-                        m.taken 
-                          ? 'bg-emerald-600 text-white shadow-xs' 
+                        m.taken
+                          ? 'bg-emerald-600 text-white shadow-xs'
                           : 'bg-slate-200 text-slate-700 hover:bg-slate-300'
                       }`}
                     >
@@ -775,6 +846,7 @@ export default function PatientOverviewPage() {
           </div>
         </div>
       </div>
+
 
       {/* Attending Physician & Upcoming Review Cards */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -822,10 +894,11 @@ export default function PatientOverviewPage() {
             </div>
           </div>
           <span className="px-3 py-1.5 rounded-xl text-xs font-bold border bg-blue-50 border-blue-200 text-blue-700">
-            {opdToken?.status || 'Active in Queue'}
+            {opdToken?.status || 'No active token'}
           </span>
         </div>
       </div>
+
 
       {/* Modal 1: Log Daily Vitals */}
       {isLogVitalsModalOpen && (
@@ -936,6 +1009,7 @@ export default function PatientOverviewPage() {
           </div>
         </div>
       )}
+
 
       {/* Modal 2: Add Custom Medication */}
       {isAddMedModalOpen && (

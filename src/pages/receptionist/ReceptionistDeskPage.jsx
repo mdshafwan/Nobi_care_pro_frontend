@@ -13,6 +13,7 @@ import {
   Zap,
   Phone,
   User,
+  Mail,
   KeyRound,
   Check,
   Copy,
@@ -25,7 +26,11 @@ import { authService, queueService, opsService } from '../../services/api';
 import { patientService } from '../../services/patientService';
 
 
+
+
 const API_BASE_URL = 'http://localhost:8000';
+
+
 
 
 const DEFAULT_DOCTORS = [
@@ -37,7 +42,28 @@ const DEFAULT_DOCTORS = [
 ];
 
 
+
+
 const CLOSED_STATUSES = ['COMPLETED', 'CANCELLED', 'DISCHARGED'];
+
+
+
+
+// Relation options for the relative or partner field
+const ATTENDANT_RELATIONS = [
+  'Father',
+  'Mother',
+  'Husband',
+  'Wife',
+  'Son',
+  'Daughter',
+  'Brother',
+  'Sister',
+  'Friend',
+  'Other'
+];
+
+
 
 
 // ---------------------------------------------------------------------------
@@ -45,8 +71,12 @@ const CLOSED_STATUSES = ['COMPLETED', 'CANCELLED', 'DISCHARGED'];
 // ---------------------------------------------------------------------------
 
 
+
+
 const buildDoctorValue = (doc) =>
   `${doc.name} (${doc.dept || doc.department} - ${doc.room || doc.chamber})`;
+
+
 
 
 const unwrapList = (payload) => {
@@ -57,8 +87,12 @@ const unwrapList = (payload) => {
 };
 
 
+
+
 const getAuthToken = () =>
   localStorage.getItem('nobicare_token') || localStorage.getItem('hospital_access_token') || '';
+
+
 
 
 // Full OPD list, including COMPLETED tokens (the active-queue endpoint hides them)
@@ -75,7 +109,11 @@ const fetchFullOpdQueue = async () => {
 };
 
 
+
+
 const todayIsoLocal = () => new Date().toLocaleDateString('en-CA'); // YYYY-MM-DD in local time
+
+
 
 
 const ageFromDob = (dob) => {
@@ -90,12 +128,16 @@ const ageFromDob = (dob) => {
 };
 
 
+
+
 // Turns "2026-11-28T12:54:48.613958" into "12:54"
 const formatTime = (value) => {
   if (!value) return '—';
   const match = String(value).match(/T(\d{2}:\d{2})/);
   return match ? match[1] : String(value);
 };
+
+
 
 
 // Indian rupees with Indian digit grouping: ₹1,25,000
@@ -106,8 +148,12 @@ const formatRupees = (value) =>
   })}`;
 
 
+
+
 const isClosedStatus = (status) =>
   CLOSED_STATUSES.includes(String(status || '').toUpperCase());
+
+
 
 
 // "DISPATCHED TO ER" / "DISPATCHED_TO_ER" -> "Dispatched To Er"
@@ -118,6 +164,8 @@ const prettyStatus = (status) =>
     .replace(/\b\w/g, (c) => c.toUpperCase());
 
 
+
+
 const statusTextClass = (status) => {
   const s = String(status || '').toUpperCase();
   if (s === 'COMPLETED' || isClosedStatus(s)) return 'text-slate-400';
@@ -125,6 +173,8 @@ const statusTextClass = (status) => {
   if (s.includes('DISPATCHED') || s.includes('EMERGENCY')) return 'text-rose-600';
   return 'text-emerald-600';
 };
+
+
 
 
 // FastAPI returns 422 errors as a list in detail[]. Show the field and message.
@@ -141,6 +191,13 @@ const getErrorMessage = (err) => {
   if (typeof detail === 'string') return detail;
   return err?.message || 'Unknown error';
 };
+
+
+
+
+const isValidEmail = (value) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
+
+
 
 
 const normalizeQueueItem = (item, idx) => {
@@ -172,8 +229,12 @@ const normalizeQueueItem = (item, idx) => {
 
 
 
+
+
 export default function ReceptionistDeskPage() {
   const navigate = useNavigate();
+
+
 
   const [toast, setToast] = useState(null);
   const [backendOnline, setBackendOnline] = useState(true);
@@ -185,6 +246,8 @@ export default function ReceptionistDeskPage() {
   const [opdQueue, setOpdQueue] = useState([]);
 
 
+
+
   // Real-time KPI stats from the database
   const [kpiStats, setKpiStats] = useState({
     totalIntakeToday: 0,
@@ -194,11 +257,15 @@ export default function ReceptionistDeskPage() {
   });
 
 
+
+
   const [searchQuery, setSearchQuery] = useState('');
   const [showCompleted, setShowCompleted] = useState(false);
   const [activeTab, setActiveTab] = useState('register'); // 'register' | 'opd_queue' | 'print_token'
   const [lastIssuedToken, setLastIssuedToken] = useState(null);
   const [copiedKey, setCopiedKey] = useState(null);
+
+
 
 
   // Registration form state
@@ -209,6 +276,9 @@ export default function ReceptionistDeskPage() {
     phone: '',
     email: '',
     bloodGroup: 'O+',
+    attendantName: '',
+    attendantRelation: '',
+    attendantPhone: '',
     assignedDoctor: buildDoctorValue(DEFAULT_DOCTORS[0]),
     chiefComplaint: '',
     isEmergency: false,
@@ -218,9 +288,13 @@ export default function ReceptionistDeskPage() {
   const [formData, setFormData] = useState(emptyForm);
 
 
+
+
   // Live phone lookup (from the database, via /api/patients/search)
   const [phoneMatches, setPhoneMatches] = useState([]);
   const [lookupStatus, setLookupStatus] = useState('idle'); // idle | searching | found | none | error
+
+
 
 
 
@@ -228,6 +302,8 @@ export default function ReceptionistDeskPage() {
     setToast({ message, type });
     setTimeout(() => setToast(null), 3500);
   };
+
+
 
 
 
@@ -242,7 +318,11 @@ export default function ReceptionistDeskPage() {
       ]);
 
 
+
+
       let isApiHealthy = false;
+
+
 
 
       // 1. OPD queue: full list first, active list as fallback
@@ -256,8 +336,12 @@ export default function ReceptionistDeskPage() {
         const authFailed =
           fullErr?.status === 401 || activeErr?.response?.status === 401;
 
+
+
         console.warn('[ReceptionistDeskPage] Full OPD list failed:', fullErr?.message);
         if (authFailed) setSessionExpired(true);
+
+
 
         if (activeQueueRes.status === 'fulfilled') queueSource = activeQueueRes.value;
       }
@@ -265,6 +349,8 @@ export default function ReceptionistDeskPage() {
         setOpdQueue(unwrapList(queueSource).map(normalizeQueueItem));
         isApiHealthy = true;
       }
+
+
 
 
       // 2. Doctors on duty
@@ -286,6 +372,8 @@ export default function ReceptionistDeskPage() {
       }
 
 
+
+
       // 3. KPIs
       if (kpisRes.status === 'fulfilled' && kpisRes.value) {
         setKpiStats({
@@ -298,12 +386,16 @@ export default function ReceptionistDeskPage() {
       }
 
 
+
+
       setBackendOnline(isApiHealthy);
     } catch (e) {
       setBackendOnline(false);
       console.warn('[ReceptionistDeskPage] Error syncing live state:', e);
     }
   }, [dutyDoctors.length]);
+
+
 
 
 
@@ -316,6 +408,8 @@ export default function ReceptionistDeskPage() {
 
 
 
+
+
   const handleManualRefresh = async () => {
     setIsRefreshing(true);
     await loadLiveState();
@@ -324,9 +418,36 @@ export default function ReceptionistDeskPage() {
 
 
 
+
+
+  // Phone changes. If a profile was applied, the details that came from it are cleared,
+  // so the previous patient's name, DOB, gender, blood group and email cannot carry over.
+  // Attendant fields are typed by reception, so they are not touched here.
+  const handlePhoneChange = (value) => {
+    setFormData((prev) => {
+      if (!prev.existingMrn) return { ...prev, phone: value };
+      return {
+        ...prev,
+        phone: value,
+        fullName: '',
+        dob: '',
+        gender: 'Male',
+        bloodGroup: 'O+',
+        email: '',
+        existingMrn: ''
+      };
+    });
+  };
+
+
+
+
+
   // Live phone lookup: 7+ digits, debounced 300ms. Stale responses are ignored.
   useEffect(() => {
     const digits = formData.phone.replace(/\D/g, '');
+
+
 
 
     if (digits.length < 7) {
@@ -336,14 +457,20 @@ export default function ReceptionistDeskPage() {
     }
 
 
+
+
     setLookupStatus('searching');
     let cancelled = false;
+
+
 
 
     const timer = setTimeout(async () => {
       try {
         const matches = await patientService.searchByPhone(digits);
         if (cancelled) return;
+
+
 
 
         if (Array.isArray(matches) && matches.length > 0) {
@@ -362,6 +489,8 @@ export default function ReceptionistDeskPage() {
     }, 300);
 
 
+
+
     return () => {
       cancelled = true;
       clearTimeout(timer);
@@ -370,7 +499,11 @@ export default function ReceptionistDeskPage() {
 
 
 
-  // Auto-fill from an existing database record
+
+
+  // Auto-fill from an existing database record. The email is never copied:
+  // an existing account keeps its own email, and the receptionist cannot change it here.
+  // Attendant fields are never auto-filled either.
   const handleApplyExistingProfile = (prof) => {
     setFormData((prev) => ({
       ...prev,
@@ -378,12 +511,14 @@ export default function ReceptionistDeskPage() {
       dob: prof.dob || prev.dob,
       gender: prof.gender || prev.gender,
       bloodGroup: prof.bloodGroup || prev.bloodGroup,
-      email: prof.email || prev.email,
+      email: '',
       phone: prof.phone || prev.phone,
       existingMrn: prof.mrn || ''
     }));
     showToast(`Profile applied: ${prof.name} (${prof.mrn})`, 'info');
   };
+
+
 
 
 
@@ -403,10 +538,16 @@ export default function ReceptionistDeskPage() {
 
 
 
+
+
   // Registration & token issuance
   const handleRegisterPatient = async (e) => {
     e.preventDefault();
     setSubmitError('');
+
+    const isReturningPatient = Boolean(formData.existingMrn);
+
+
 
 
     if (!formData.fullName.trim() || !formData.dob || !formData.phone.trim()) {
@@ -415,6 +556,43 @@ export default function ReceptionistDeskPage() {
       showToast(msg, 'danger');
       return;
     }
+
+
+
+
+    // Phone lookup guard. For a new patient, the backend matches by phone and reuses
+    // any existing record silently. So block until the receptionist has either applied
+    // the match, or confirmed there is none.
+    const phoneDigits = formData.phone.replace(/\D/g, '');
+    if (!isReturningPatient && phoneDigits.length >= 7) {
+      let lookupMsg = '';
+      if (lookupStatus === 'searching') {
+        lookupMsg = 'Phone lookup is still running. Wait a moment, then register again.';
+      } else if (lookupStatus === 'error') {
+        lookupMsg = 'Phone lookup failed, so existing records cannot be checked. Check that the backend is running, then try again.';
+      } else if (phoneMatches.length > 0) {
+        lookupMsg = 'An existing record matches this phone number. Click Auto-Fill Details to use it, or change the phone number.';
+      }
+      if (lookupMsg) {
+        setSubmitError(lookupMsg);
+        showToast(lookupMsg, 'danger');
+        return;
+      }
+    }
+
+
+
+
+    // Attendant phone: blank is allowed, but if filled it needs 7+ digits
+    const attendantPhoneRaw = formData.attendantPhone.trim();
+    if (attendantPhoneRaw && attendantPhoneRaw.replace(/\D/g, '').length < 7) {
+      const msg = 'Relative or partner phone must have at least 7 digits. Correct it or leave it blank.';
+      setSubmitError(msg);
+      showToast(msg, 'danger');
+      return;
+    }
+
+
 
 
     const age = ageFromDob(formData.dob);
@@ -426,10 +604,25 @@ export default function ReceptionistDeskPage() {
     }
 
 
+
+
+    const emailValue = formData.email.trim();
+    if (!isReturningPatient && emailValue && !isValidEmail(emailValue)) {
+      const msg = 'Email address is not valid. Enter it as name@example.com, or leave it blank.';
+      setSubmitError(msg);
+      showToast(msg, 'danger');
+      return;
+    }
+
+
+
+
     const matchedDoc =
       dutyDoctors.find((d) => buildDoctorValue(d) === formData.assignedDoctor) ||
       dutyDoctors[0] ||
       DEFAULT_DOCTORS[0];
+
+
 
 
     const payload = {
@@ -447,10 +640,25 @@ export default function ReceptionistDeskPage() {
       isEmergency: Boolean(formData.isEmergency),
       priority: 'Routine'
     };
-    if (formData.email.trim()) payload.email = formData.email.trim();
+    // Only a new patient sends an email. A returning patient keeps the email on their account.
+    if (!isReturningPatient && emailValue) payload.email = emailValue;
+
+
+
+
+    // Attendant fields: sent only when filled in. Blank keeps the stored value for returning patients.
+    const attendantName = formData.attendantName.trim();
+    const attendantRelation = formData.attendantRelation.trim();
+    if (attendantName) payload.attendantName = attendantName;
+    if (attendantRelation) payload.attendantRelation = attendantRelation;
+    if (attendantPhoneRaw) payload.attendantPhone = attendantPhoneRaw;
+
+
 
 
     setIsSubmitting(true);
+
+
 
 
     let data;
@@ -467,9 +675,13 @@ export default function ReceptionistDeskPage() {
     }
 
 
+
+
     const isNew = Boolean(data?.isNewPatient);
     const tokenNumber = data?.tokenNumber || data?.token;
     const patientName = data?.fullName || payload.fullName;
+
+
 
 
     const slip = {
@@ -497,6 +709,8 @@ export default function ReceptionistDeskPage() {
     };
 
 
+
+
     setLastIssuedToken(slip);
     setFormData({
       ...emptyForm,
@@ -507,8 +721,12 @@ export default function ReceptionistDeskPage() {
     setIsSubmitting(false);
 
 
+
+
     // Reload from the database (the source of truth)
     await loadLiveState();
+
+
 
 
     showToast(
@@ -522,12 +740,16 @@ export default function ReceptionistDeskPage() {
 
 
 
+
+
   const copyCredentials = (text, key) => {
     navigator.clipboard.writeText(text);
     setCopiedKey(key);
     showToast('Copied to clipboard', 'info');
     setTimeout(() => setCopiedKey(null), 2000);
   };
+
+
 
 
 
@@ -538,6 +760,8 @@ export default function ReceptionistDeskPage() {
     localStorage.removeItem('hospital_active_user');
     navigate('/login');
   };
+
+
 
 
 
@@ -556,10 +780,14 @@ export default function ReceptionistDeskPage() {
   }, [opdQueue, searchQuery, showCompleted]);
 
 
+
+
   const activeCount = useMemo(
     () => opdQueue.filter((item) => !isClosedStatus(item.status)).length,
     [opdQueue]
   );
+
+
 
 
   const collectedFees = useMemo(() => {
@@ -568,7 +796,12 @@ export default function ReceptionistDeskPage() {
   }, [kpiStats.collectedConsultFees, opdQueue]);
 
 
+
+
   const dobAge = ageFromDob(formData.dob);
+  const isReturningPatient = Boolean(formData.existingMrn);
+
+
 
 
 
@@ -593,6 +826,8 @@ export default function ReceptionistDeskPage() {
       )}
 
 
+
+
       {/* Session expired banner */}
       {sessionExpired && (
         <div className="p-4 rounded-2xl bg-red-50 border border-red-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -608,6 +843,8 @@ export default function ReceptionistDeskPage() {
           </button>
         </div>
       )}
+
+
 
 
       {/* Header Bar */}
@@ -626,10 +863,14 @@ export default function ReceptionistDeskPage() {
         </div>
 
 
+
+
         <div className="flex items-center gap-2">
           {!backendOnline && (
             <span className="text-xs font-bold text-red-600">Backend offline</span>
           )}
+
+
 
 
           <button
@@ -641,6 +882,8 @@ export default function ReceptionistDeskPage() {
             <RefreshCw className={`w-3.5 h-3.5 text-slate-500 ${isRefreshing ? 'animate-spin' : ''}`} />
             <span>Sync</span>
           </button>
+
+
 
 
           <div className="flex items-center gap-1.5 bg-slate-200/80 p-1.5 rounded-2xl self-start md:self-auto border border-slate-200">
@@ -655,6 +898,8 @@ export default function ReceptionistDeskPage() {
               <UserPlus className="w-4 h-4 text-red-600 stroke-[2.5]" />
               <span>Intake & Register</span>
             </button>
+
+
 
 
             <button
@@ -673,6 +918,8 @@ export default function ReceptionistDeskPage() {
       </div>
 
 
+
+
       {/* KPI Metrics */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
         <div className="bg-white rounded-3xl p-5 border border-slate-200/80 shadow-xs">
@@ -688,6 +935,8 @@ export default function ReceptionistDeskPage() {
         </div>
 
 
+
+
         <div className="bg-white rounded-3xl p-5 border border-slate-200/80 shadow-xs">
           <span className="text-slate-500 text-[11px] font-extrabold uppercase tracking-wider">
             Active Doctors on Duty
@@ -699,6 +948,8 @@ export default function ReceptionistDeskPage() {
             Live Ward & OPD Rosters
           </span>
         </div>
+
+
 
 
         <div className="bg-white rounded-3xl p-5 border border-slate-200/80 shadow-xs">
@@ -714,6 +965,8 @@ export default function ReceptionistDeskPage() {
         </div>
 
 
+
+
         <div className="bg-white rounded-3xl p-5 border border-slate-200/80 shadow-xs">
           <span className="text-slate-500 text-[11px] font-extrabold uppercase tracking-wider">
             Collected Consult Fees
@@ -726,6 +979,8 @@ export default function ReceptionistDeskPage() {
           </span>
         </div>
       </div>
+
+
 
 
       {/* VIEW 1: PATIENT INTAKE FORM */}
@@ -745,6 +1000,8 @@ export default function ReceptionistDeskPage() {
                 Counter 03 Active
               </span>
             </div>
+
+
 
 
             {/* Database phone lookup results */}
@@ -775,6 +1032,8 @@ export default function ReceptionistDeskPage() {
                       </div>
 
 
+
+
                       <button
                         type="button"
                         disabled={isApplied}
@@ -795,6 +1054,8 @@ export default function ReceptionistDeskPage() {
             )}
 
 
+
+
             <form onSubmit={handleRegisterPatient} className="space-y-4 text-xs">
               {/* Row 1: Phone & Name */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -809,7 +1070,7 @@ export default function ReceptionistDeskPage() {
                       required
                       placeholder="e.g. 5559021101"
                       value={formData.phone}
-                      onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
+                      onChange={(e) => handlePhoneChange(e.target.value)}
                       className="w-full bg-slate-50 border border-slate-200 rounded-2xl pl-10 pr-3.5 py-3 text-slate-900 text-xs font-semibold focus:bg-white focus:outline-none focus:border-red-600 transition-all tabular-nums"
                     />
                   </div>
@@ -823,6 +1084,8 @@ export default function ReceptionistDeskPage() {
                     )}
                   </p>
                 </div>
+
+
 
 
                 <div>
@@ -842,6 +1105,34 @@ export default function ReceptionistDeskPage() {
                   </div>
                 </div>
               </div>
+
+
+
+
+              {/* Row 1b: Email (optional, must be unique) */}
+              <div>
+                <label className="text-slate-800 font-extrabold uppercase tracking-wider block mb-1.5">
+                  Email (Optional)
+                </label>
+                <div className="relative">
+                  <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="email"
+                    placeholder="e.g. liam.anderson@example.com"
+                    value={formData.email}
+                    disabled={isReturningPatient}
+                    onChange={(e) => setFormData({ ...formData, email: e.target.value })}
+                    className="w-full bg-slate-50 border border-slate-200 rounded-2xl pl-10 pr-3.5 py-3 text-slate-900 text-xs font-semibold focus:bg-white focus:outline-none focus:border-red-600 transition-all disabled:opacity-60 disabled:cursor-not-allowed"
+                  />
+                </div>
+                <p className="mt-1.5 text-[11px] font-semibold text-slate-500">
+                  {isReturningPatient
+                    ? 'Existing patient. The email on the account is kept and cannot be changed here.'
+                    : 'Must be unique across all accounts. Leave blank to use the generated address.'}
+                </p>
+              </div>
+
+
 
 
               {/* Row 2: Date of birth, gender, blood group */}
@@ -867,6 +1158,8 @@ export default function ReceptionistDeskPage() {
                 </div>
 
 
+
+
                 <div>
                   <label className="text-slate-800 font-extrabold uppercase tracking-wider block mb-1.5">
                     Biological Gender *
@@ -881,6 +1174,8 @@ export default function ReceptionistDeskPage() {
                     <option value="Other">Other</option>
                   </select>
                 </div>
+
+
 
 
                 <div>
@@ -903,6 +1198,80 @@ export default function ReceptionistDeskPage() {
                   </select>
                 </div>
               </div>
+
+
+
+
+              {/* Row 2b: Relative or partner (optional. Typed by reception, never auto-filled) */}
+              <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-3">
+                <div>
+                  <span className="text-slate-800 font-extrabold uppercase tracking-wider block">
+                    Relative or Partner (Optional)
+                  </span>
+                  <p className="mt-1 text-[11px] font-semibold text-slate-500">
+                    The doctor sees this at consultation. Leave blank to keep the details already on file.
+                  </p>
+                </div>
+
+
+
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <div>
+                    <label className="text-slate-700 font-extrabold uppercase tracking-wider block mb-1.5 text-[10px]">
+                      Name
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={150}
+                      placeholder="e.g. Anita Anderson"
+                      value={formData.attendantName}
+                      onChange={(e) => setFormData({ ...formData, attendantName: e.target.value })}
+                      className="w-full bg-white border border-slate-200 rounded-2xl px-3.5 py-3 text-slate-900 text-xs font-semibold focus:outline-none focus:border-red-600 transition-all"
+                    />
+                  </div>
+
+
+
+
+                  <div>
+                    <label className="text-slate-700 font-extrabold uppercase tracking-wider block mb-1.5 text-[10px]">
+                      Relation
+                    </label>
+                    <select
+                      value={formData.attendantRelation}
+                      onChange={(e) => setFormData({ ...formData, attendantRelation: e.target.value })}
+                      className="w-full bg-white border border-slate-200 rounded-2xl p-3 text-slate-900 text-xs font-bold focus:outline-none focus:border-red-600 transition-all cursor-pointer"
+                    >
+                      <option value="">Select relation</option>
+                      {ATTENDANT_RELATIONS.map((rel) => (
+                        <option key={rel} value={rel}>
+                          {rel}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+
+
+
+                  <div>
+                    <label className="text-slate-700 font-extrabold uppercase tracking-wider block mb-1.5 text-[10px]">
+                      Phone
+                    </label>
+                    <input
+                      type="tel"
+                      maxLength={20}
+                      placeholder="e.g. 5559021102"
+                      value={formData.attendantPhone}
+                      onChange={(e) => setFormData({ ...formData, attendantPhone: e.target.value })}
+                      className="w-full bg-white border border-slate-200 rounded-2xl px-3.5 py-3 text-slate-900 text-xs font-semibold focus:outline-none focus:border-red-600 transition-all tabular-nums"
+                    />
+                  </div>
+                </div>
+              </div>
+
+
 
 
               {/* Row 3: Attending doctor & fee */}
@@ -933,6 +1302,8 @@ export default function ReceptionistDeskPage() {
                 </div>
 
 
+
+
                 <div>
                   <label className="text-slate-800 font-extrabold uppercase tracking-wider block mb-1.5">
                     Consultation Fee (₹ INR)
@@ -946,6 +1317,8 @@ export default function ReceptionistDeskPage() {
                   />
                 </div>
               </div>
+
+
 
 
               {/* Row 4: Chief complaint */}
@@ -963,6 +1336,8 @@ export default function ReceptionistDeskPage() {
               </div>
 
 
+
+
               {/* Emergency toggle (off by default) */}
               <div className="p-4 rounded-2xl bg-red-50/70 border border-red-200 flex items-center justify-between">
                 <div className="flex items-center gap-3">
@@ -978,6 +1353,8 @@ export default function ReceptionistDeskPage() {
                 </div>
 
 
+
+
                 <input
                   type="checkbox"
                   checked={formData.isEmergency}
@@ -987,12 +1364,16 @@ export default function ReceptionistDeskPage() {
               </div>
 
 
+
+
               {/* Inline submit error (stays visible until the next attempt) */}
               {submitError && (
                 <div className="p-3 rounded-2xl bg-red-50 border border-red-200 text-red-700 text-xs font-bold">
                   {submitError}
                 </div>
               )}
+
+
 
 
               <div className="pt-2">
@@ -1007,6 +1388,8 @@ export default function ReceptionistDeskPage() {
               </div>
             </form>
           </div>
+
+
 
 
           {/* Guide & roster (4 cols) */}
@@ -1029,6 +1412,8 @@ export default function ReceptionistDeskPage() {
                 3. <strong>Emergency Escalation:</strong> Checking Emergency creates an ESI-1 triage ticket directly on the Doctor's active dashboard.
               </p>
             </div>
+
+
 
 
             <div className="bg-white p-5 rounded-3xl border border-slate-200/80 shadow-xs space-y-2">
@@ -1055,6 +1440,8 @@ export default function ReceptionistDeskPage() {
       )}
 
 
+
+
       {/* VIEW 2: OPD LIVE TOKEN QUEUE */}
       {activeTab === 'opd_queue' && (
         <div className="space-y-4">
@@ -1071,6 +1458,8 @@ export default function ReceptionistDeskPage() {
             </div>
 
 
+
+
             <div className="flex items-center gap-2">
               <button
                 onClick={() => setShowCompleted((v) => !v)}
@@ -1079,6 +1468,8 @@ export default function ReceptionistDeskPage() {
                 {showCompleted ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 <span>{showCompleted ? 'Hide completed' : 'Show completed'}</span>
               </button>
+
+
 
 
               <button
@@ -1090,6 +1481,8 @@ export default function ReceptionistDeskPage() {
               </button>
             </div>
           </div>
+
+
 
 
           <div className="bg-white rounded-3xl border border-slate-200/80 shadow-xs overflow-hidden">
@@ -1123,6 +1516,8 @@ export default function ReceptionistDeskPage() {
                       const status = String(item.status || 'WAITING').toUpperCase();
                       const closed = isClosedStatus(status);
                       const isDispatched = status.includes('DISPATCHED') || status.includes('EMERGENCY');
+
+
 
 
                       return (
@@ -1207,12 +1602,16 @@ export default function ReceptionistDeskPage() {
       )}
 
 
+
+
       {/* VIEW 3: PRINT TOKEN SLIP */}
       {activeTab === 'print_token' && lastIssuedToken && (
         <div className="bg-white rounded-[32px] p-8 max-w-lg mx-auto border border-slate-200/90 shadow-xl space-y-6 text-center animate-in fade-in duration-200">
           <div className="w-16 h-16 rounded-3xl bg-emerald-50 text-emerald-600 flex items-center justify-center mx-auto border border-emerald-200/80 shadow-xs">
             <CheckCircle2 className="w-8 h-8" />
           </div>
+
+
 
 
           <div>
@@ -1226,6 +1625,8 @@ export default function ReceptionistDeskPage() {
               {lastIssuedToken.mrn || lastIssuedToken.patientMrn}
             </div>
           </div>
+
+
 
 
           <div className="bg-slate-50/80 p-4 rounded-2xl border border-slate-200/80 text-left text-xs space-y-2.5">
@@ -1250,6 +1651,8 @@ export default function ReceptionistDeskPage() {
           </div>
 
 
+
+
           {/* New patient: real credentials from the backend */}
           {lastIssuedToken.credentials && (
             <div className="bg-gradient-to-br from-slate-50 via-white to-blue-50/40 p-4 rounded-2xl text-left space-y-3 border border-blue-200/60 shadow-xs">
@@ -1264,6 +1667,8 @@ export default function ReceptionistDeskPage() {
                   Auto-Provisioned
                 </span>
               </div>
+
+
 
 
               <div className="grid grid-cols-2 gap-3 text-xs">
@@ -1285,6 +1690,8 @@ export default function ReceptionistDeskPage() {
                 </div>
 
 
+
+
                 <div className="bg-white p-2.5 rounded-xl border border-slate-200 shadow-2xs">
                   <span className="text-[10px] text-slate-400 block font-extrabold uppercase tracking-wider">
                     Password
@@ -1304,11 +1711,15 @@ export default function ReceptionistDeskPage() {
               </div>
 
 
+
+
               <p className="text-[11px] text-slate-500 font-medium">
                 *The patient can immediately sign in at the login screen using these verified credentials.
               </p>
             </div>
           )}
+
+
 
 
           {/* Returning patient: existing login, no new password */}
@@ -1321,6 +1732,8 @@ export default function ReceptionistDeskPage() {
               </p>
             </div>
           )}
+
+
 
 
           <div className="flex items-center gap-3 pt-1">
