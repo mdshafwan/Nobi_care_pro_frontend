@@ -1,37 +1,30 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useClinical } from '../../context/ClinicalContext';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
+import { aiService, queueService, mastersService } from '../../services/api';
 import { 
-  Stethoscope, 
   Send, 
   RotateCcw, 
   AlertTriangle, 
   ShieldCheck, 
   Activity, 
-  Flame, 
-  Heart, 
-  Wind, 
   Sparkles, 
   CheckCircle2, 
   Search, 
   X, 
   Plus,
-  Layers,
-  HelpCircle,
-  Brain,
-  Play,
-  ArrowRight,
-  Ticket,
-  ClipboardList
+  Brain, 
+  Play, 
+  ArrowRight, 
+  Ticket 
 } from 'lucide-react';
 
-// Full 132-Symptom ML Dataset
-const RAW_SYMPTOMS = [
+// Baseline 132-Symptom fallback dataset (matches backend Keras vector features)
+const DEFAULT_RAW_SYMPTOMS = [
   'itching', 'skin_rash', 'nodal_skin_eruptions', 'continuous_sneezing', 'shivering', 'chills', 
   'joint_pain', 'stomach_pain', 'acidity', 'ulcers_on_tongue', 'muscle_wasting', 'vomiting', 
-  'burning_micturition', 'spotting_ urination', 'fatigue', 'weight_gain', 'anxiety', 
+  'burning_micturition', 'spotting_urination', 'fatigue', 'weight_gain', 'anxiety', 
   'cold_hands_and_feets', 'mood_swings', 'weight_loss', 'restlessness', 'lethargy', 
   'patches_in_throat', 'irregular_sugar_level', 'cough', 'high_fever', 'sunken_eyes', 
   'breathlessness', 'sweating', 'dehydration', 'indigestion', 'headache', 'yellowish_skin', 
@@ -47,10 +40,10 @@ const RAW_SYMPTOMS = [
   'excessive_hunger', 'extra_marital_contacts', 'drying_and_tingling_lips', 'slurred_speech', 
   'knee_pain', 'hip_joint_pain', 'muscle_weakness', 'stiff_neck', 'swelling_joints', 
   'movement_stiffness', 'spinning_movements', 'loss_of_balance', 'unsteadiness', 
-  'weakness_of_one_body_side', 'loss_of_smell', 'bladder_discomfort', 'foul_smell_of urine', 
+  'weakness_of_one_body_side', 'loss_of_smell', 'bladder_discomfort', 'foul_smell_of_urine', 
   'continuous_feel_of_urine', 'passage_of_gases', 'internal_itching', 'toxic_look_(typhos)', 
   'depression', 'irritability', 'muscle_pain', 'altered_sensorium', 'red_spots_over_body', 
-  'belly_pain', 'abnormal_menstruation', 'dischromic _patches', 'watering_from_eyes', 
+  'belly_pain', 'abnormal_menstruation', 'dischromic_patches', 'watering_from_eyes', 
   'increased_appetite', 'polyuria', 'family_history', 'mucoid_sputum', 'rusty_sputum', 
   'lack_of_concentration', 'visual_disturbances', 'receiving_blood_transfusion', 
   'receiving_unsterile_injections', 'coma', 'stomach_bleeding', 'distention_of_abdomen', 
@@ -60,7 +53,13 @@ const RAW_SYMPTOMS = [
   'blister', 'red_sore_around_nose', 'yellow_crust_ooze'
 ];
 
-const formatSymptomName = (id) => {
+const EMERGENCY_SYMPTOMS = new Set([
+  'chest_pain', 'breathlessness', 'coma', 'stomach_bleeding', 
+  'acute_liver_failure', 'altered_sensorium', 'slurred_speech',
+  'weakness_of_one_body_side', 'loss_of_balance'
+]);
+
+const formatSymptomName = (id = '') => {
   return id
     .replace(/_/g, ' ')
     .replace(/\s+/g, ' ')
@@ -68,177 +67,68 @@ const formatSymptomName = (id) => {
     .replace(/\b\w/g, (char) => char.toUpperCase());
 };
 
-const ALL_SYMPTOMS = Array.from(new Set(RAW_SYMPTOMS)).map((id) => ({
-  id,
-  name: formatSymptomName(id),
-  isEmergency: ['chest_pain', 'breathlessness', 'coma', 'stomach_bleeding', 'acute_liver_failure', 'altered_sensorium', 'slurred_speech'].includes(id)
-}));
-
-// Inference calculation function - only invoked on explicit "Predict" action
-function computeDifferential(symptoms) {
-  if (!symptoms || symptoms.length === 0) return null;
-
-  const has = (id) => symptoms.includes(id);
-
-  if (has('chest_pain') || has('breathlessness') || has('coma') || has('stomach_bleeding')) {
-    return {
-      topPerc: 96,
-      topName: 'Acute Coronary / Cardiopulmonary Emergency',
-      isCritical: true,
-      esiLevel: 1,
-      differentials: [
-        { name: 'Acute Coronary Syndrome / Infarction', val: 96, color: 'bg-red-600' },
-        { name: 'Pulmonary Embolism / Acute Dyspnea', val: 68, color: 'bg-amber-500' },
-        { name: 'Hypertensive Crisis / Heart Failure', val: 34, color: 'bg-blue-500' }
-      ],
-      recommendation: 'CRITICAL RESUSCITATION (ESI 1): Immediate emergency escalation required. Order stat 12-lead ECG, continuous pulse oximetry, and serial troponin biomarkers.'
-    };
-  }
-
-  if (has('high_fever') && (has('joint_pain') || has('headache') || has('pain_behind_the_eyes') || has('red_spots_over_body'))) {
-    return {
-      topPerc: 91,
-      topName: 'Dengue Viral Syndrome (Flavivirus)',
-      isCritical: false,
-      esiLevel: 2,
-      differentials: [
-        { name: 'Dengue Hemorrhagic / Classic Fever', val: 91, color: 'bg-red-600' },
-        { name: 'Chikungunya Polyarthritis', val: 58, color: 'bg-amber-500' },
-        { name: 'Seasonal Viral Influenza A/B', val: 32, color: 'bg-blue-500' }
-      ],
-      recommendation: 'HIGH TRIAGE ACUITY (ESI 2): Retro-orbital pain with arthralgia and fever suggests Dengue. Order CBC for platelet count monitoring and NS1 antigen test.'
-    };
-  }
-
-  if (has('chills') && has('vomiting') && (has('high_fever') || has('sweating'))) {
-    return {
-      topPerc: 87,
-      topName: 'Malaria / Acute Parasitemia',
-      isCritical: false,
-      esiLevel: 2,
-      differentials: [
-        { name: 'Plasmodium Falciparum / Vivax Malaria', val: 87, color: 'bg-red-600' },
-        { name: 'Typhoid Enteric Fever (Salmonella)', val: 62, color: 'bg-amber-500' },
-        { name: 'Acute Pyelonephritis', val: 28, color: 'bg-blue-500' }
-      ],
-      recommendation: 'MODERATE-HIGH TRIAGE (ESI 2): Paroxysmal chills and fever. Order peripheral blood smear examination for malaria parasite (MP) and rapid antigen test.'
-    };
-  }
-
-  if (has('stomach_pain') || has('acidity') || has('ulcers_on_tongue') || has('vomiting')) {
-    return {
-      topPerc: 82,
-      topName: 'Peptic Ulcer / GERD Syndrome',
-      isCritical: false,
-      esiLevel: 3,
-      differentials: [
-        { name: 'Gastroesophageal Reflux Disease (GERD)', val: 82, color: 'bg-blue-600' },
-        { name: 'Peptic Ulcer Disease / Gastritis', val: 64, color: 'bg-emerald-500' },
-        { name: 'Acute Gastroenteritis', val: 30, color: 'bg-slate-400' }
-      ],
-      recommendation: 'MODERATE TRIAGE (ESI 3): Upper gastrointestinal distress. Recommend clinical trial with PPI, dietary modification, and H. pylori evaluation.'
-    };
-  }
-
-  if (has('skin_rash') || has('itching') || has('nodal_skin_eruptions') || has('pus_filled_pimples') || has('blister')) {
-    return {
-      topPerc: 85,
-      topName: 'Dermatological Infection / Allergy',
-      isCritical: false,
-      esiLevel: 4,
-      differentials: [
-        { name: 'Fungal Infection (Tinea / Cutaneous)', val: 85, color: 'bg-blue-600' },
-        { name: 'Contact Dermatitis / Urticaria', val: 56, color: 'bg-emerald-500' },
-        { name: 'Acne Vulgaris / Impetigo', val: 38, color: 'bg-slate-400' }
-      ],
-      recommendation: 'OUTPATIENT TRIAGE (ESI 4): Cutaneous eruption present. Keep skin cool and dry. Avoid self-prescribed topical steroids prior to clinical evaluation.'
-    };
-  }
-
-  if (has('burning_micturition') || has('bladder_discomfort') || has('continuous_feel_of_urine') || has('dark_urine')) {
-    return {
-      topPerc: 89,
-      topName: 'Urinary Tract Infection (UTI)',
-      isCritical: false,
-      esiLevel: 3,
-      differentials: [
-        { name: 'Acute Bacterial Cystitis', val: 89, color: 'bg-blue-600' },
-        { name: 'Urolithiasis (Renal Calculus)', val: 45, color: 'bg-amber-500' },
-        { name: 'Urethritis / Dysuria Syndrome', val: 24, color: 'bg-slate-400' }
-      ],
-      recommendation: 'MODERATE TRIAGE (ESI 3): Dysuria with frequency. Advise midstream urine microscopy, culture & sensitivity (Urine R/M + C/S) and hydration.'
-    };
-  }
-
-  if (has('yellowish_skin') || has('yellowing_of_eyes') || has('dark_urine') || has('fatigue')) {
-    return {
-      topPerc: 90,
-      topName: 'Hepatobiliary Dysfunction / Jaundice',
-      isCritical: false,
-      esiLevel: 2,
-      differentials: [
-        { name: 'Viral Hepatitis (A/B/E)', val: 90, color: 'bg-red-600' },
-        { name: 'Cholestasis / Biliary Obstruction', val: 55, color: 'bg-amber-500' },
-        { name: 'Drug-Induced Liver Injury', val: 31, color: 'bg-blue-500' }
-      ],
-      recommendation: 'HIGH TRIAGE ACUITY (ESI 2): Scleral jaundice noted. Stat Liver Function Tests (Total/Direct Bilirubin, SGOT/SGPT, ALP) and abdominal ultrasound indicated.'
-    };
-  }
-
-  if (has('cough') || has('continuous_sneezing') || has('runny_nose') || has('throat_irritation') || has('sinus_pressure')) {
-    return {
-      topPerc: 78,
-      topName: 'Acute Upper Respiratory Tract Infection',
-      isCritical: false,
-      esiLevel: 3,
-      differentials: [
-        { name: 'Acute Viral Rhinitis / Coryza', val: 78, color: 'bg-blue-600' },
-        { name: 'Allergic Rhinosinusitis', val: 52, color: 'bg-emerald-500' },
-        { name: 'Pharyngitis / Laryngitis', val: 35, color: 'bg-slate-400' }
-      ],
-      recommendation: 'MILD TRIAGE (ESI 3): Upper respiratory symptoms. Symptomatic relief, warm fluids, steam inhalation, and antipyretics as required.'
-    };
-  }
-
-  // Generic fallback if other symptoms are selected
-  return {
-    topPerc: 68,
-    topName: 'Nonspecific Multi-Symptom Syndrome',
-    isCritical: false,
-    esiLevel: 3,
-    differentials: [
-      { name: 'Acute Generalized Viral Prodrome', val: 68, color: 'bg-blue-600' },
-      { name: 'Systemic Fatigue / Metabolic Strain', val: 42, color: 'bg-emerald-500' },
-      { name: 'Stress-Related Somatic Reaction', val: 26, color: 'bg-slate-400' }
-    ],
-    recommendation: 'MILD TRIAGE (ESI 3): Non-localized clinical indicators. Monitor temperature and pulse rate; seek outpatient review if symptoms persist beyond 48 hours.'
-  };
-}
-
 export default function SymptomCheckerPage() {
-  const [selectedSymptoms, setSelectedSymptoms] = useState(['high_fever', 'joint_pain']);
+  const [symptomMasterList, setSymptomMasterList] = useState(() => 
+    DEFAULT_RAW_SYMPTOMS.map((id) => ({
+      id,
+      name: formatSymptomName(id),
+      isEmergency: EMERGENCY_SYMPTOMS.has(id)
+    }))
+  );
+
+  const [selectedSymptoms, setSelectedSymptoms] = useState([]);
   const [predictionResult, setPredictionResult] = useState(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [activeTab, setActiveTab] = useState('all');
   const [isPredicting, setIsPredicting] = useState(false);
+  const [isSubmittingRequest, setIsSubmittingRequest] = useState(false);
   const [isDispatched, setIsDispatched] = useState(false);
 
   const navigate = useNavigate();
-  const clinicalContext = useClinical();
   const { user, currentUser } = useAuth();
   const activeUser = user || currentUser;
   const { showToast } = useToast();
+
+  // Load database symptoms master if available
+  useEffect(() => {
+    let isMounted = true;
+    const fetchMasters = async () => {
+      try {
+        if (mastersService?.getSymptoms) {
+          const res = await mastersService.getSymptoms();
+          if (isMounted && Array.isArray(res) && res.length > 0) {
+            const mapped = res.map((item) => {
+              const rawId = item.originalName || item.id || '';
+              return {
+                id: rawId,
+                name: item.displayName || formatSymptomName(rawId),
+                isEmergency: EMERGENCY_SYMPTOMS.has(rawId)
+              };
+            });
+            setSymptomMasterList(mapped);
+          }
+        }
+      } catch (err) {
+        // Safe fallback to pre-defined vector mapping
+        console.warn('Using baseline symptom set:', err?.message || err);
+      }
+    };
+    fetchMasters();
+    return () => { isMounted = false; };
+  }, []);
 
   const toggleSymptom = (id) => {
     setSelectedSymptoms((prev) =>
       prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
     );
+    setPredictionResult(null);
     setIsDispatched(false);
   };
 
   const removeSymptom = (id) => {
     setSelectedSymptoms((prev) => prev.filter((item) => item !== id));
+    setPredictionResult(null);
     setIsDispatched(false);
   };
 
@@ -249,8 +139,8 @@ export default function SymptomCheckerPage() {
     showToast('Selections and prediction reset.');
   };
 
-  // Explicit prediction trigger
-  const runPrediction = () => {
+  // Run Real Backend ML Differential Model
+  const runPrediction = async () => {
     if (selectedSymptoms.length === 0) {
       showToast('Please select at least 1 symptom before predicting.', 'error');
       return;
@@ -259,133 +149,106 @@ export default function SymptomCheckerPage() {
     setIsPredicting(true);
     setIsDispatched(false);
 
-    setTimeout(() => {
-      const result = computeDifferential(selectedSymptoms);
-      setPredictionResult(result);
-      setIsPredicting(false);
+    try {
+      const res = await aiService.predictDifferential(selectedSymptoms);
+      setPredictionResult(res);
       setIsModalOpen(false);
-      showToast(`Neural Diagnosis Ready: ${result.topName} (${result.topPerc}%)`, 'success');
-    }, 450);
+
+      const rawConf = res?.confidence ?? 0;
+      const topPerc = Math.round(rawConf > 1 ? rawConf : rawConf * 100);
+      showToast(`AI Differential Ready: ${res?.disease || 'Completed'} (${topPerc}%)`, 'success');
+    } catch (err) {
+      console.error('Prediction API Error:', err);
+      const detail = err?.response?.data?.detail || err?.message || 'Failed to compute clinical prediction.';
+      showToast(typeof detail === 'string' ? detail : JSON.stringify(detail), 'error');
+    } finally {
+      setIsPredicting(false);
+    }
   };
 
+  // Filter symptoms in modal
   const filteredSymptoms = useMemo(() => {
-    return ALL_SYMPTOMS.filter((s) => {
-      const matchesSearch = s.name.toLowerCase().includes(searchQuery.toLowerCase()) || s.id.includes(searchQuery.toLowerCase());
+    return symptomMasterList.filter((s) => {
+      const matchesSearch = s.name.toLowerCase().includes(searchQuery.toLowerCase()) || 
+                            s.id.toLowerCase().includes(searchQuery.toLowerCase());
       const matchesTab = activeTab === 'all' || selectedSymptoms.includes(s.id);
       return matchesSearch && matchesTab;
     });
-  }, [searchQuery, activeTab, selectedSymptoms]);
+  }, [symptomMasterList, searchQuery, activeTab, selectedSymptoms]);
 
-  // Read from predictionResult ONLY
-  const topPerc = predictionResult ? predictionResult.topPerc : 0;
-  const topName = predictionResult ? predictionResult.topName : 'Awaiting Prediction';
-  const differentials = predictionResult 
-    ? predictionResult.differentials 
-    : [{ name: 'Click "Predict Diagnosis" to run neural differential', val: 0, color: 'bg-slate-200' }];
-  const recommendation = predictionResult 
-    ? predictionResult.recommendation 
-    : 'Select your clinical symptoms from the 132 indicators list and click the "Predict Diagnosis" button to generate diagnostic inference.';
-  const isCritical = predictionResult ? predictionResult.isCritical : false;
-  const esiLevel = predictionResult ? predictionResult.esiLevel : '-';
+  // Derived Values from Real Model Response
+  const topPerc = useMemo(() => {
+    if (!predictionResult) return 0;
+    const val = predictionResult.confidence ?? 0;
+    return Math.round(val > 1 ? val : val * 100);
+  }, [predictionResult]);
+
+  const topName = predictionResult?.disease || 'Awaiting Prediction';
+
+  const differentials = useMemo(() => {
+    if (!predictionResult) {
+      return [{ name: 'Click "Predict Diagnosis" to run AI differential', val: 0, color: 'bg-slate-200' }];
+    }
+    const list = predictionResult.topDifferentials || predictionResult.top_differentials || [];
+    if (!Array.isArray(list) || list.length === 0) {
+      return [{ name: predictionResult.disease || 'Primary Indication', val: topPerc, color: 'bg-red-600' }];
+    }
+    return list.map((d, idx) => {
+      const rawVal = d.concordancePercent ?? d.concordance_percent ?? (d.confidence > 1 ? d.confidence : d.confidence * 100) ?? 0;
+      const val = Math.round(rawVal);
+      const color = idx === 0 ? 'bg-red-600' : idx === 1 ? 'bg-amber-500' : 'bg-blue-500';
+      return {
+        name: d.disease || `Differential ${idx + 1}`,
+        val,
+        color
+      };
+    });
+  }, [predictionResult, topPerc]);
+
+  const isCritical = Boolean(predictionResult?.isCritical || predictionResult?.is_critical);
+  const esiLevel = predictionResult?.esiLevel || predictionResult?.esi_level || '-';
+  const recommendation = predictionResult?.summaryNote || predictionResult?.summary_note || (
+    predictionResult
+      ? (isCritical 
+          ? 'EMERGENCY ESCALATION REQUIRED: Clinical indicators suggest acute emergent condition. Please proceed immediately to Emergency or speak to Front Desk.'
+          : 'OUTPATIENT EVALUATION: Please schedule an in-person consultation with an attending physician for formal diagnostic assessment.')
+      : 'Select present clinical symptoms from the 132 indicators list and click "Predict Diagnosis" to generate diagnostic inference.'
+  );
 
   const circumference = 502.6;
   const strokeDashoffset = circumference - (topPerc / 100) * circumference;
 
-  // DISPATCH DIRECTLY TO RECEPTIONIST REQUEST DESK & DOCTOR TRIAGE
-  const handleSendToDoctor = () => {
+  // Request Official Token through Reception Desk (No Fake Vitals, No Direct Triage Push)
+  const handleRequestToken = async () => {
     if (!predictionResult) {
-      showToast('Please run "Predict Diagnosis" first before sending request.', 'error');
+      showToast('Please run "Predict Diagnosis" first before requesting an OPD token.', 'error');
       return;
     }
 
-    const patientName = activeUser?.name || 'Safan Khan';
-    const patientMrn = activeUser?.mrn || 'MRN-459220';
-    const patientPhone = activeUser?.phone || '+1 (555) 234-5678';
-    const symptomNames = selectedSymptoms.map((id) => formatSymptomName(id));
-
-    // 1. Create Receptionist Desk Booking Request (Appears on /receptionist-requests)
-    const newDeskRequest = {
-      id: `REQ-${Date.now().toString().slice(-6)}`,
-      mrn: patientMrn,
-      patientName: patientName,
-      phone: patientPhone,
-      symptoms: `${topName} — Indicators: ${symptomNames.slice(0, 4).join(', ')}`,
-      rawSymptoms: symptomNames,
-      preferredDoctor: 'Auto-Assign Available Duty Physician',
-      doctorAssigned: '',
-      urgency: isCritical ? 'Emergency' : esiLevel === 2 ? 'Urgent' : 'Routine',
-      status: 'PENDING',
-      requestedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      requestedDate: new Date().toISOString().split('T')[0],
-      notes: `AI Differential: ${topName} (${topPerc}% concordance, ESI-${esiLevel}). ${recommendation}`
-    };
-
-    // 2. Determine estimated vitals for Emergency Caselist (Doctor Triage)
-    const vitalsObj = isCritical
-      ? { hr: 118, bp: '155/95', spo2: 91, temp: selectedSymptoms.includes('high_fever') ? 102.8 : 98.6 }
-      : esiLevel === 2
-      ? { hr: 94, bp: '135/88', spo2: 96, temp: selectedSymptoms.includes('high_fever') ? 101.5 : 98.8 }
-      : { hr: 78, bp: '120/80', spo2: 99, temp: 98.4 };
-
-    const newTriageEntry = {
-      id: `TRG-${Math.floor(100 + Math.random() * 900)}`,
-      mrn: patientMrn,
-      name: patientName,
-      age: 29,
-      gender: 'Male',
-      complaint: `${topName} (${symptomNames.slice(0, 3).join(', ')})`,
-      risk: isCritical ? 'Critical' : esiLevel === 2 ? 'High' : 'Moderate',
-      esi: `ESI-${esiLevel}`,
-      wait: '0m (AI Portal)',
-      vitals: vitalsObj,
-      rationale: recommendation,
-      source: 'AI Symptom Checker'
-    };
-
+    setIsSubmittingRequest(true);
     try {
-      // A. Save to Receptionist Booking Requests Desk (hospital_token_requests)
-      const existingReqRaw = localStorage.getItem('hospital_token_requests');
-      let currentRequests = [];
-      if (existingReqRaw) {
-        try {
-          currentRequests = JSON.parse(existingReqRaw);
-        } catch (e) {
-          console.error(e);
-        }
-      }
-      // Prepend so it shows at the very top of Receptionist Request Desk
-      const filteredRequests = currentRequests.filter((r) => !(r.mrn === patientMrn && r.status === 'PENDING'));
-      const updatedRequests = [newDeskRequest, ...filteredRequests];
-      localStorage.setItem('hospital_token_requests', JSON.stringify(updatedRequests));
+      const symptomDisplayNames = selectedSymptoms.map((id) => formatSymptomName(id));
+      const primaryDisease = predictionResult.disease || 'General Symptoms';
+      const urgencyLevel = isCritical ? 'Emergency' : (predictionResult.urgency ? String(predictionResult.urgency).toUpperCase() : 'ROUTINE');
 
-      // B. Save to Doctor Emergency Triage Queue (hospital_triage_queue)
-      const existingQueueRaw = localStorage.getItem('hospital_triage_queue');
-      let currentQueue = [];
-      if (existingQueueRaw) {
-        try {
-          currentQueue = JSON.parse(existingQueueRaw);
-        } catch (e) {
-          console.error(e);
-        }
-      }
-      const filteredQueue = currentQueue.filter((p) => p.mrn !== patientMrn);
-      const updatedQueue = [newTriageEntry, ...filteredQueue];
-      localStorage.setItem('hospital_triage_queue', JSON.stringify(updatedQueue));
+      const requestPayload = {
+        symptoms: `${primaryDisease} — Indicators: ${symptomDisplayNames.slice(0, 4).join(', ')}`,
+        rawSymptoms: selectedSymptoms,
+        preferredDoctor: 'Auto-Assign Available Duty Physician',
+        urgency: urgencyLevel,
+        notes: `AI Differential: ${primaryDisease} (${topPerc}% confidence, ${esiLevel}). ${recommendation}`
+      };
 
-      // C. Context dispatch
-      const triageDispatcher = clinicalContext?.addTriagePatient || clinicalContext?.submitPatientTriage;
-      if (typeof triageDispatcher === 'function') {
-        triageDispatcher(newTriageEntry);
-      }
-
-      // D. Multi-tab storage sync
-      window.dispatchEvent(new Event('storage'));
+      await queueService.createTokenRequest(requestPayload);
 
       setIsDispatched(true);
-      showToast(`Booking request sent to Receptionist Desk & Triage Caselist!`, 'success');
-    } catch (e) {
-      console.error('Error dispatching triage to receptionist and doctor:', e);
-      showToast('Failed to dispatch request. Please try again.', 'error');
+      showToast('Consultation request sent to Receptionist Desk! Reception will review and issue your token.', 'success');
+    } catch (err) {
+      console.error('Error creating token request:', err);
+      const detail = err?.response?.data?.detail || err?.message || 'Failed to submit consultation request. Please try again.';
+      showToast(typeof detail === 'string' ? detail : JSON.stringify(detail), 'error');
+    } finally {
+      setIsSubmittingRequest(false);
     }
   };
 
@@ -396,11 +259,11 @@ export default function SymptomCheckerPage() {
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <span className="text-[11px] font-extrabold text-red-600 uppercase tracking-widest block mb-1">
-            Module 1 • Deep Learning Differential Classifier
+            Clinical AI • Deep Learning Differential Classifier
           </span>
           <h2 className="text-2xl font-black text-slate-900 tracking-tight">Interactive Symptom Checker</h2>
           <p className="text-slate-500 text-xs sm:text-sm mt-1">
-            Select present clinical indicators from the 132-symptom dataset and launch prediction.
+            Select present clinical indicators from the 132-symptom dataset and launch neural prediction.
           </p>
         </div>
 
@@ -427,12 +290,12 @@ export default function SymptomCheckerPage() {
             className="px-4 py-2.5 text-xs font-extrabold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-50 rounded-xl shadow-md transition flex items-center gap-2 cursor-pointer"
           >
             <Sparkles className="w-3.5 h-3.5 text-red-400" />
-            <span>{isPredicting ? 'Computing...' : 'Predict Diagnosis'}</span>
+            <span>{isPredicting ? 'Computing Inference...' : 'Predict Diagnosis'}</span>
           </button>
 
           <button
-            onClick={handleSendToDoctor}
-            disabled={!predictionResult || isDispatched}
+            onClick={handleRequestToken}
+            disabled={!predictionResult || isDispatched || isSubmittingRequest}
             className={`px-4 py-2.5 text-xs font-bold text-white rounded-xl shadow-md transition flex items-center gap-2 cursor-pointer ${
               isDispatched 
                 ? 'bg-emerald-600 hover:bg-emerald-700 shadow-emerald-600/25' 
@@ -447,14 +310,14 @@ export default function SymptomCheckerPage() {
             ) : (
               <>
                 <Send className="w-3.5 h-3.5" />
-                <span>Request OPD Token</span>
+                <span>{isSubmittingRequest ? 'Submitting...' : 'Request OPD Token'}</span>
               </>
             )}
           </button>
         </div>
       </div>
 
-      {/* Dispatched Notification Banner with Action to View Token */}
+      {/* Dispatched Notification Banner with Action to Track Token */}
       {isDispatched && (
         <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3 animate-in fade-in slide-in-from-top-2">
           <div className="flex items-center gap-3">
@@ -462,9 +325,9 @@ export default function SymptomCheckerPage() {
               <CheckCircle2 className="w-5 h-5" />
             </div>
             <div>
-              <p className="text-xs font-black text-emerald-950">Patient Dispatched to Receptionist Intake & Triage</p>
+              <p className="text-xs font-black text-emerald-950">Consultation Request Queued at Reception Desk</p>
               <p className="text-[11px] font-semibold text-emerald-700">
-                Acuity Level <strong>ESI-{esiLevel}</strong> assigned. The receptionist desk can now issue your token and assign a doctor.
+                Acuity Level <strong>{esiLevel}</strong> assigned. The receptionist desk will review your submission and issue an official OPD token.
               </p>
             </div>
           </div>
@@ -503,7 +366,7 @@ export default function SymptomCheckerPage() {
         {selectedSymptoms.length === 0 ? (
           <div className="py-6 text-center border-2 border-dashed border-slate-200 rounded-xl bg-white/60">
             <p className="text-xs font-semibold text-slate-500">
-              No symptoms selected yet. Open the selector to choose from the 132-symptom dataset.
+              No symptoms selected yet. Open the selector to choose from the verified clinical indicators.
             </p>
             <button
               onClick={() => setIsModalOpen(true)}
@@ -533,16 +396,16 @@ export default function SymptomCheckerPage() {
               ))}
             </div>
 
-            {/* Hint if prediction hasn't been run */}
             {!predictionResult && (
               <div className="pt-2 flex items-center justify-between text-xs text-amber-700 bg-amber-50/70 border border-amber-200/80 px-3.5 py-2 rounded-xl">
-                <span>Symptoms selected. Click <strong>"Predict Diagnosis"</strong> to start inference.</span>
+                <span>Symptoms selected. Click <strong>"Predict Diagnosis"</strong> to launch AI inference.</span>
                 <button
                   onClick={runPrediction}
-                  className="font-extrabold text-amber-900 hover:underline flex items-center gap-1 cursor-pointer"
+                  disabled={isPredicting}
+                  className="font-extrabold text-amber-900 hover:underline flex items-center gap-1 cursor-pointer disabled:opacity-50"
                 >
                   <Play className="w-3 h-3 fill-amber-900" />
-                  <span>Run Now</span>
+                  <span>{isPredicting ? 'Computing...' : 'Run Now'}</span>
                 </button>
               </div>
             )}
@@ -553,7 +416,7 @@ export default function SymptomCheckerPage() {
       {/* AI Gauge & Differential Synthesis Panel */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 bg-slate-50 p-6 sm:p-7 rounded-3xl border border-slate-200/80 items-center">
         
-        {/* SVG Gauge */}
+        {/* SVG Circular Gauge */}
         <div className="lg:col-span-4 flex flex-col items-center justify-center">
           <div className="relative w-48 h-48 flex items-center justify-center">
             <svg className="transform -rotate-90 w-48 h-48">
@@ -584,13 +447,13 @@ export default function SymptomCheckerPage() {
                 {topName}
               </span>
               <span className="text-[10px] font-bold text-slate-500 mt-0.5">
-                {predictionResult ? `Acuity: ESI ${esiLevel}` : 'Awaiting Inference'}
+                {predictionResult ? `Acuity: ${esiLevel}` : 'Awaiting Inference'}
               </span>
             </div>
           </div>
         </div>
 
-        {/* Differential Progress Bars & Recommendation */}
+        {/* Differential Concordance Bars & Recommendation */}
         <div className="lg:col-span-8 space-y-4">
           <div className="bg-white p-5 rounded-2xl border border-slate-200/80 space-y-3 shadow-xs">
             <div className="flex items-center justify-between">
@@ -598,7 +461,7 @@ export default function SymptomCheckerPage() {
                 Top Differential Diagnoses
               </h4>
               <span className="text-[11px] font-bold text-slate-500">
-                {predictionResult ? 'Neural Concordance' : 'Status: Idle'}
+                {predictionResult ? 'Model Concordance' : 'Status: Idle'}
               </span>
             </div>
             <div className="space-y-3">
@@ -633,7 +496,7 @@ export default function SymptomCheckerPage() {
               ) : (
                 <>
                   <ShieldCheck className="w-4 h-4 text-emerald-600" />
-                  <span className="text-slate-500">AI Clinical Recommendation</span>
+                  <span className="text-slate-500">Clinical Recommendation</span>
                 </>
               )}
             </h4>
@@ -644,7 +507,7 @@ export default function SymptomCheckerPage() {
         </div>
       </div>
 
-      {/* POPUP MODAL FOR SELECTING SYMPTOMS */}
+      {/* Symptom Selection Popup Modal */}
       {isModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs animate-in fade-in duration-200">
           <div 
@@ -655,7 +518,7 @@ export default function SymptomCheckerPage() {
             <div className="p-5 sm:p-6 border-b border-slate-100 flex items-center justify-between gap-4 bg-slate-50/50">
               <div>
                 <span className="text-[10px] font-extrabold text-red-600 uppercase tracking-widest block">
-                  132 Clinical Indicators
+                  {symptomMasterList.length} Clinical Indicators
                 </span>
                 <h3 className="text-lg font-black text-slate-900">Symptom Selector</h3>
               </div>
@@ -673,7 +536,7 @@ export default function SymptomCheckerPage() {
                 <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
                 <input
                   type="text"
-                  placeholder="Search symptoms (e.g. fever, headache, rash, chest pain, nausea)..."
+                  placeholder="Search symptoms (e.g. fever, headache, chest pain, nausea)..."
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   className="w-full pl-10 pr-9 py-2.5 text-xs font-semibold bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-red-600/20 focus:border-red-600 transition"
@@ -699,7 +562,7 @@ export default function SymptomCheckerPage() {
                         : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                     }`}
                   >
-                    All Symptoms ({ALL_SYMPTOMS.length})
+                    All Symptoms ({symptomMasterList.length})
                   </button>
                   <button
                     onClick={() => setActiveTab('selected')}
@@ -756,7 +619,7 @@ export default function SymptomCheckerPage() {
               )}
             </div>
 
-            {/* Modal Footer with "Predict Diagnosis" button */}
+            {/* Modal Footer with Predict & Close Options */}
             <div className="p-4 sm:p-5 border-t border-slate-100 bg-slate-50 flex items-center justify-between gap-3">
               <button
                 onClick={clearAll}

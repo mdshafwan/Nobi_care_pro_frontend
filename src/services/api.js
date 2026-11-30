@@ -1,12 +1,15 @@
 import axios from 'axios';
 
+
 // lazy loading
 // env live url 
 // cors add --> (frontend to backend connectivity checking dude) verification 
 
 
 
+
 const API_BASE_URL = 'http://localhost:8000';
+
 
 
 const apiClient = axios.create({
@@ -18,12 +21,14 @@ const apiClient = axios.create({
 });
 
 
+
 // Automatic Bearer Token Interceptor
 apiClient.interceptors.request.use(
   (config) => {
     const token =
       localStorage.getItem('nobicare_token') ||
       localStorage.getItem('hospital_access_token');
+
 
 
     // Send valid JWT token to FastAPI
@@ -34,6 +39,7 @@ apiClient.interceptors.request.use(
   },
   (error) => Promise.reject(error)
 );
+
 
 
 // Response Interceptor for Error Handling
@@ -48,11 +54,13 @@ apiClient.interceptors.response.use(
 );
 
 
+
 // 1. Authentication Services
 export const authService = {
   login: async (arg1, arg2) => {
     let username = '';
     let password = '';
+
 
 
     if (typeof arg1 === 'object' && arg1 !== null) {
@@ -64,15 +72,18 @@ export const authService = {
     }
 
 
+
     const payload = {
       username: (username || '').trim(),
       password: (password || '').trim(),
     };
 
 
+
     const response = await apiClient.post('/api/auth/login', payload);
     const data = response.data;
     const token = data.accessToken || data.access_token || data.token;
+
 
 
     if (token) {
@@ -83,6 +94,7 @@ export const authService = {
         localStorage.setItem('hospital_active_user', JSON.stringify(data.user));
       }
     }
+
 
 
     return data;
@@ -106,6 +118,7 @@ export const authService = {
     localStorage.removeItem('hospital_active_user');
   },
 };
+
 
 
 // 2. Queue & OPD Token Services
@@ -179,6 +192,7 @@ export const queueService = {
 };
 
 
+
 // 3. Clinical, Vitals & Prescription Services
 export const clinicalService = {
   getPatientEncounters: async (mrn) => {
@@ -207,10 +221,12 @@ export const clinicalService = {
     );
     return response.data;
   },
-  getPatientVitals: async (mrn) => {
-    const response = await apiClient.get(
-      `/api/clinical/vitals/patient/${mrn}`
-    );
+  // Vitals history: GET /api/clinical/vitals?mrn=...&admission_id=...
+  // Backend returns newest first. admissionId is optional.
+  getPatientVitals: async (mrn, admissionId = null) => {
+    const params = { mrn };
+    if (admissionId) params.admission_id = admissionId;
+    const response = await apiClient.get('/api/clinical/vitals', { params });
     return response.data;
   },
   logPatientVitals: async (vitalsData) => {
@@ -240,6 +256,7 @@ export const clinicalService = {
     return response.data;
   },
 };
+
 
 
 // 4. AI & Diagnostics Services
@@ -291,6 +308,7 @@ export const aiService = {
     return response.data;
   },
 };
+
 
 
 // 5. Operations & Resource Services
@@ -345,6 +363,7 @@ export const opsService = {
   },
 
 
+
   // Admissions (doctor only for writes and orders)
   // One-step admit: admission + consultation + deposit + orders + tests + token close
   admitPatient: async (admitData) => {
@@ -388,6 +407,7 @@ export const opsService = {
 };
 
 
+
 // 6. Symptom Checker Masters (pick-only lists for diagnoses and symptoms)
 export const mastersService = {
   getDiseases: async (q = '') => {
@@ -403,6 +423,7 @@ export const mastersService = {
     return response.data;
   },
 };
+
 
 
 export default apiClient;

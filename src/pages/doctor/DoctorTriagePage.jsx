@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useAuth } from '../../context/AuthContext';
-import { queueService, opsService } from '../../services/api';
+import { queueService, opsService, clinicalService } from '../../services/api';
 import AdmitToWardPanel from '../../components/doctor/AdmitToWardPanel';
+import VitalsPanel from '../../components/doctor/VitalsPanel';
 import {
   Users,
   UserCheck,
@@ -26,11 +27,8 @@ import { Chart, registerables } from 'chart.js';
 Chart.register(...registerables);
 // ---------------------------------------------------------------------------
 // Local cache handling
-// Bump TRIAGE_CACHE_VERSION when the data shape changes. Old local data
-// (including inpatients saved only in the browser during earlier tests)
-// is cleared once on first load.
 // ---------------------------------------------------------------------------
-const TRIAGE_CACHE_VERSION = 'db-v3';
+const TRIAGE_CACHE_VERSION = 'db-v4';
 const TRIAGE_CACHE_KEYS = [
   'hospital_triage_queue',
   'hospital_my_caseload',
@@ -71,7 +69,7 @@ function parseEsi(value) {
   const match = String(value || '').match(/[1-5]/);
   return match ? Number(match[0]) : 3;
 }
-// Money in rupees with Indian digit grouping (e.g. 25,000 / 1,50,000)
+// Money in rupees with Indian digit grouping
 function formatRupees(value) {
   return `₹${Number(value || 0).toLocaleString('en-IN')}`;
 }
@@ -84,25 +82,43 @@ function getAdmitErrorText(err) {
   return err?.message || 'Unknown error.';
 }
 const CLOSED_QUEUE_STATUSES = ['COMPLETED', 'CANCELLED', 'DISCHARGED'];
+function extractVitals(item) {
+  const raw = item.vitals || {};
+  const hr = item.heartRate || item.heart_rate || item.hr || raw.hr || raw.heart_rate || '—';
+  const bp =
+    item.bloodPressure ||
+    item.blood_pressure ||
+    item.bp ||
+    raw.bp ||
+    raw.blood_pressure ||
+    (item.systolic_bp && item.diastolic_bp ? `${item.systolic_bp}/${item.diastolic_bp}` : null) ||
+    '—';
+  const spo2 = item.oxygenSaturation || item.oxygen_saturation || item.spo2 || raw.spo2 || '—';
+  const temp = item.temperature || item.temp || raw.temp || raw.temperature || '—';
+  return { hr, bp, spo2, temp };
+}
 // Backend OPD queue row -> triage card shape used by this page
 function mapQueueRow(item, idx) {
   const esi = parseEsi(item.priority || item.triage_level || item.triageLevel);
   const name = item.patientName || item.patient_name || item.name || 'Walk-In Patient';
   const mrn = item.mrn || item.patientMrn || item.patient_mrn || `QUEUE-${item.id ?? idx}`;
+  const tokenId = item.id ?? item.token_id ?? item.tokenId ?? `Q-${idx}`;
+  const tokenNumber = item.tokenNumber || item.token_number || item.token || '';
   return {
-    id: item.id ?? `Q-${idx}`,
-    tokenNumber: item.tokenNumber || item.token || '',
+    id: tokenId,
+    tokenId,
+    tokenNumber,
     mrn,
     name,
     patientName: name,
     age: item.age ?? null,
     gender: item.gender || '—',
     complaint:
-      item.chief_complaint || item.chiefComplaint || item.complaint || 'Outpatient consultation',
+      item.chief_complaint || item.chiefComplaint || item.complaint || 'Emergency / Outpatient consultation',
     risk: esi <= 2 ? 'HIGH' : esi === 3 ? 'MEDIUM' : 'LOW',
     esi: `ESI ${esi}`,
     wait: item.estimated_time || item.estimatedTime || '—',
-    vitals: item.vitals || { hr: '—', bp: '—', spo2: '—', temp: '—' },
+    vitals: extractVitals(item),
     clinicalNote: item.clinical_note || item.clinicalNote || 'Patient awaiting physician evaluation.',
   };
 }
@@ -112,24 +128,48 @@ function mapAdmission(row) {
   return {
     id: row.id,
     admissionId: row.id,
-    mrn: row.mrn,
+    mrn: row.mrn || row.patientMrn || row.patient_mrn,
     name,
     patientName: name,
-    age: null,
-    gender: '—',
+    age: row.age ?? null,
+    gender: row.gender || '—',
     careType: 'Inpatient',
     status: 'Admitted in Ward',
-    bedId: row.bedId,
-    bed: row.bedNumber,
-    wardName: row.ward,
+    bedId: row.bedId || row.bed_id,
+    bed: row.bedNumber || row.bed_number || 'Bed',
+    wardName: row.ward || row.ward_name || 'General Ward',
     complaint: row.diagnosis || 'Inpatient care',
-    attendingPhysician: row.attendingPhysician || '—',
-    admittedAt: row.admittedAt || null,
-    vitals: { hr: '—', bp: '—', spo2: '—', temp: '—' },
+    attendingPhysician: row.attendingPhysician || row.attending_physician || '—',
+    admittedAt: row.admittedAt || row.admitted_at || null,
+    vitals: extractVitals(row),
     prescriptions: [],
   };
 }
-// Backend bed rows (flat) OR already-grouped ward objects -> ward objects with a `beds` array
+// Latest ward reading for one admission, in the same shape the ward row uses.
+// Returns null when there is no reading or the call fails (the row then shows dashes).
+async function fetchLatestWardVitals(mrn, admissionId) {
+  try {
+    const res = await clinicalService.getPatientVitals(mrn, admissionId);
+    const rows = unwrapList(res);
+    const latest = rows && rows.length > 0 ? rows[0] : null;
+    if (!latest) return null;
+    const dash = (v) => (v === null || v === undefined || v === '' ? '—' : String(v));
+    return {
+      hr: dash(latest.heart_rate),
+      bp:
+        latest.systolic !== null && latest.systolic !== undefined && latest.diastolic !== null && latest.diastolic !== undefined
+          ? `${latest.systolic}/${latest.diastolic}`
+          : '—',
+      spo2: dash(latest.spo2),
+      temp: latest.temperature !== null && latest.temperature !== undefined ? `${latest.temperature} °F` : '—',
+      recordedAt: latest.recorded_at || null,
+    };
+  } catch (e) {
+    console.warn('Ward vitals not loaded:', e);
+    return null;
+  }
+}
+// Backend bed rows (flat) OR already-grouped ward objects -> ward objects with a beds array
 function normalizeWards(input) {
   if (!Array.isArray(input) || input.length === 0) return [];
   const alreadyGrouped = input.every((w) => Array.isArray(w?.beds));
@@ -187,12 +227,14 @@ export default function DoctorTriagePage() {
   const [searchQuery, setSearchQuery] = useState('');
   const [lastSyncTime, setLastSyncTime] = useState('Just now');
   const [isSyncing, setIsSyncing] = useState(false);
-  // Review modal (pathway choice) and the one-step admission popup
+  // Review modal (pathway choice) and the shared admission modal
   const [selectedPatient, setSelectedPatient] = useState(null);
   const [carePathway, setCarePathway] = useState('Inpatient');
   const [admitError, setAdmitError] = useState('');
   const [isAdmitting, setIsAdmitting] = useState(false);
   const [admitPanelPatient, setAdmitPanelPatient] = useState(null);
+  // Ward vitals modal (admitted patient selected from the ward rows)
+  const [vitalsTarget, setVitalsTarget] = useState(null);
   // Outpatient prescription authoring
   const [prescriptionsDraft, setPrescriptionsDraft] = useState([]);
   const [rxDrugName, setRxDrugName] = useState('');
@@ -238,26 +280,30 @@ export default function DoctorTriagePage() {
     setIsSyncing(true);
     let backendOk = true;
     try {
-      // 1. Ward inpatients from the database
+      // 1. Ward inpatients from the database, with each one's latest ward reading
       const admissionsRes = await callService(() => opsService.getActiveAdmissions()).catch(() => null);
       const admissionRows = unwrapList(admissionsRes);
       let caseloadNext;
       if (admissionRows) {
         const rxStore = readLocal('hospital_prescriptions', []);
-        caseloadNext = admissionRows.map((row) => {
-          const mapped = mapAdmission(row);
-          return {
-            ...mapped,
-            prescriptions: rxStore.filter((rx) => rx.admissionId && rx.admissionId === mapped.admissionId),
-          };
-        });
+        caseloadNext = await Promise.all(
+          admissionRows.map(async (row) => {
+            const mapped = mapAdmission(row);
+            const latest = await fetchLatestWardVitals(mapped.mrn, mapped.admissionId);
+            return {
+              ...mapped,
+              vitals: latest || mapped.vitals,
+              prescriptions: rxStore.filter((rx) => rx.admissionId && rx.admissionId === mapped.admissionId),
+            };
+          })
+        );
       } else {
         backendOk = false;
         caseloadNext = readLocal('hospital_my_caseload', []);
       }
       setMyCaseload(caseloadNext);
-      // 2. Live OPD queue, without patients who are already admitted
-      const admittedMrns = new Set(caseloadNext.map((c) => c.mrn));
+      // 2. Live OPD/ER queue, without patients who are already admitted
+      const admittedMrns = new Set(caseloadNext.map((c) => c.mrn).filter(Boolean));
       const queueRes = await callService(() => queueService.getActiveQueue()).catch(() => null);
       const queueRows = unwrapList(queueRes);
       if (queueRows) {
@@ -302,7 +348,7 @@ export default function DoctorTriagePage() {
   useEffect(() => {
     refreshTriageData();
   }, [refreshTriageData]);
-  // Another tab changed something: re-read from the backend
+  // Storage event listener for multi-tab sync
   useEffect(() => {
     const handleStorage = () => {
       refreshTriageData();
@@ -424,7 +470,7 @@ export default function DoctorTriagePage() {
     }));
     localStorage.setItem('hospital_prescriptions', JSON.stringify([...newGlobalRx, ...globalPrescriptions]));
   };
-  // Inpatient: open the one-step admission popup (it saves the admission, the consultation and closes the token)
+  // Inpatient: open the shared AdmitToWardPanel modal with prefilled data
   // Outpatient: close the consult on the backend first, then update local mirrors
   const handleCommitClinicalAction = async () => {
     if (!selectedPatient || isAdmitting) return;
@@ -433,7 +479,7 @@ export default function DoctorTriagePage() {
     const currentTimeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     // ---- INPATIENT ----
     if (carePathway === 'Inpatient') {
-      if (!selectedPatient.id) {
+      if (!selectedPatient.id && !selectedPatient.tokenId) {
         setAdmitError('Admission not opened. This patient has no open token.');
         return;
       }
@@ -442,13 +488,14 @@ export default function DoctorTriagePage() {
       return;
     }
     // ---- OUTPATIENT ----
-    if (!selectedPatient.id) {
+    const targetTokenId = selectedPatient.tokenId || selectedPatient.id;
+    if (!targetTokenId) {
       setAdmitError('Consultation not closed. This patient has no open token.');
       return;
     }
     setIsAdmitting(true);
     try {
-      await queueService.updateQueueStatus(selectedPatient.id, 'COMPLETED');
+      await queueService.updateQueueStatus(targetTokenId, 'COMPLETED');
     } catch (err) {
       setAdmitError(`Consultation not closed. ${getAdmitErrorText(err)}`);
       setIsAdmitting(false);
@@ -495,7 +542,7 @@ export default function DoctorTriagePage() {
     setActiveTab('recovered');
     window.dispatchEvent(new Event('storage'));
   };
-  // Called by AdmitToWardPanel after the backend has saved everything
+  // Called by AdmitToWardPanel after the backend has saved the admission
   const handleAdmitted = async (result) => {
     const patient = admitPanelPatient;
     setAdmitPanelPatient(null);
@@ -505,7 +552,7 @@ export default function DoctorTriagePage() {
     const wardName = admission.ward || 'Ward';
     const bedName = admission.bedNumber || 'Bed';
     const currentTimeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    // Local mirror for pages that still read it (CareMessages, Patient Overview)
+    // Local mirror for older client views (CareMessages, Patient Overview)
     const patientAdmissions = readLocal('hospital_patient_admissions', {});
     patientAdmissions[patient.mrn] = {
       patientName: resolvedName,
@@ -654,9 +701,26 @@ export default function DoctorTriagePage() {
     const pDiag = (p.diagnosis || '').toLowerCase();
     return pName.includes(query) || pMrn.includes(query) || pDiag.includes(query);
   });
+  // Prepare initial SOAP notes when launching AdmitToWardPanel from Triage
+  const getAdmitInitialData = (patient) => {
+    if (!patient) return {};
+    const v = patient.vitals || {};
+    const vitalsList = [
+      v.hr && v.hr !== '—' ? `HR: ${v.hr} bpm` : null,
+      v.bp && v.bp !== '—' ? `BP: ${v.bp} mmHg` : null,
+      v.spo2 && v.spo2 !== '—' ? `SpO2: ${v.spo2}%` : null,
+      v.temp && v.temp !== '—' ? `Temp: ${v.temp}` : null,
+    ].filter(Boolean);
+    return {
+      diagnosis: patient.complaint || 'Acute condition requiring admission',
+      subjective: `Patient presented to Emergency Triage with: ${patient.complaint || 'Acute symptoms'}. ${patient.clinicalNote || ''}`.trim(),
+      objective: vitalsList.length > 0 ? `Triage Vitals: ${vitalsList.join(', ')}` : 'Recorded triage vitals stable.',
+      plan: 'Inpatient admission for acute clinical stabilization, diagnostic workup, and monitoring.',
+    };
+  };
   return (
     <div className="flex-1 flex flex-col min-w-0 font-['Plus_Jakarta_Sans',sans-serif] antialiased text-slate-800 space-y-6">
-      {/* Toast Notification Container */}
+      {/* Toast Notification */}
       {toast && (
         <div className="fixed bottom-6 right-6 z-50 pointer-events-none transition-all">
           <div className="pointer-events-auto bg-[#0c1a30] text-white px-5 py-3 rounded-2xl shadow-2xl border border-white/20 flex items-center gap-3 text-xs font-bold">
@@ -872,7 +936,7 @@ export default function DoctorTriagePage() {
                                 <span>HR: <strong className="font-bold text-slate-700">{patient.vitals?.hr || '—'}</strong></span>
                                 <span className="text-slate-300">•</span>
                                 <span>SpO2: <strong className="font-bold text-emerald-600">{patient.vitals?.spo2 || '—'}</strong></span>
-                                {patient.vitals?.bp && (
+                                {patient.vitals?.bp && patient.vitals?.bp !== '—' && (
                                   <>
                                     <span className="text-slate-300">•</span>
                                     <span>BP: <strong className="font-bold text-slate-700">{patient.vitals.bp}</strong></span>
@@ -925,6 +989,7 @@ export default function DoctorTriagePage() {
                   ) : (
                     filteredCaseload.map((p) => {
                       const patientDisplayName = p.name || p.patientName || 'Inpatient';
+                      const hasWardReading = p.vitals && p.vitals.recordedAt;
                       return (
                         <tr key={p.id || p.mrn} className="hover:bg-slate-50/80 transition">
                           <td className="py-4 px-6 align-top">
@@ -939,7 +1004,10 @@ export default function DoctorTriagePage() {
                               {p.wardName || 'Ward'} • <span className="text-rose-600 font-extrabold tabular-nums">{p.bed}</span>
                             </div>
                             <div className="text-[11px] text-slate-500 mt-1 font-medium tabular-nums">
-                              HR: {p.vitals?.hr || '—'} • BP: {p.vitals?.bp || '—'}
+                              HR: {p.vitals?.hr || '—'} • BP: {p.vitals?.bp || '—'} • SpO2: {p.vitals?.spo2 && p.vitals.spo2 !== '—' ? `${p.vitals.spo2}%` : '—'} • Temp: {p.vitals?.temp || '—'}
+                            </div>
+                            <div className="text-[10px] text-slate-400 mt-0.5 font-medium">
+                              {hasWardReading ? 'Latest ward reading' : 'No ward reading yet'}
                             </div>
                           </td>
                           <td className="py-4 px-4 align-top">
@@ -958,6 +1026,13 @@ export default function DoctorTriagePage() {
                           </td>
                           <td className="py-4 px-6 text-right align-top">
                             <div className="flex items-center justify-end gap-2">
+                              <button
+                                onClick={() => setVitalsTarget(p)}
+                                className="px-3 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer"
+                              >
+                                <Activity className="w-3.5 h-3.5 text-blue-600" />
+                                <span>Vitals</span>
+                              </button>
                               <button
                                 onClick={() => setInpatientRxTarget(p)}
                                 className="px-3 py-1.5 bg-purple-50 hover:bg-purple-100 text-purple-700 border border-purple-200 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer"
@@ -1419,13 +1494,48 @@ export default function DoctorTriagePage() {
       {admitPanelPatient && (
         <AdmitToWardPanel
           patientMrn={admitPanelPatient.mrn}
-          patientName={admitPanelPatient.name}
-          tokenId={admitPanelPatient.id}
+          patientName={admitPanelPatient.name || admitPanelPatient.patientName}
+          tokenId={admitPanelPatient.tokenId || admitPanelPatient.id}
           tokenNumber={admitPanelPatient.tokenNumber}
-          initial={{}}
+          initial={getAdmitInitialData(admitPanelPatient)}
           onAdmitted={handleAdmitted}
           onClose={() => setAdmitPanelPatient(null)}
         />
+      )}
+      {/* WARD VITALS MODAL (reading linked to the admission) */}
+      {vitalsTarget && (
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl max-w-2xl w-full border border-slate-200 shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
+            <div className="p-6 bg-[#0c1a30] text-white flex items-center justify-between flex-shrink-0">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-2xl bg-blue-600 flex items-center justify-center shadow-sm">
+                  <Activity className="w-5 h-5 text-white" />
+                </div>
+                <div>
+                  <h3 className="text-base font-extrabold">Ward Vitals</h3>
+                  <p className="text-xs text-slate-300 font-medium">
+                    {vitalsTarget.name || vitalsTarget.patientName} (<span className="tabular-nums font-bold text-blue-200">{vitalsTarget.mrn}</span>) • <span className="tabular-nums font-bold">{vitalsTarget.bed}</span>
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={() => setVitalsTarget(null)}
+                className="text-slate-400 hover:text-white p-2 rounded-xl hover:bg-white/10 transition cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="p-6 overflow-y-auto flex-1">
+              <VitalsPanel
+                key={`ward-vitals-${vitalsTarget.admissionId}`}
+                mrn={vitalsTarget.mrn}
+                admissionId={vitalsTarget.admissionId}
+                admissionLabel={vitalsTarget.bed}
+                onSaved={() => refreshTriageData()}
+              />
+            </div>
+          </div>
+        </div>
       )}
       {/* INPATIENT E-PRESCRIPTION MODAL */}
       {inpatientRxTarget && (
