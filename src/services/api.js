@@ -2,14 +2,143 @@ import axios from 'axios';
 
 
 // lazy loading
-// env live url 
-// cors add --> (frontend to backend connectivity checking dude) verification 
-
-
+// env live url
+// cors add --> (frontend to backend connectivity checking dude) verification
 
 
 const API_BASE_URL = 'http://localhost:8000';
 
+
+// ---------- Session storage (single source of truth) ----------
+
+
+export const VALID_ROLES = ['patient', 'receptionist', 'doctor', 'admin'];
+
+
+// Every key that holds the login session. Written together, read together, cleared together.
+export const SESSION_KEYS = [
+  'nobicare_token',
+  'hospital_access_token',
+  'nobicare_role',
+  'medmind_role',
+  'nobicare_user',
+  'hospital_active_user',
+  'hospital_active_patient_mrn',
+];
+
+
+const parseJSON = (raw) => {
+  try {
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+};
+
+
+export function readStoredSession() {
+  const token =
+    localStorage.getItem('nobicare_token') || localStorage.getItem('hospital_access_token');
+  const role = (localStorage.getItem('nobicare_role') || '').trim().toLowerCase();
+
+
+  if (!token || !VALID_ROLES.includes(role)) {
+    return { token: null, role: null, user: null };
+  }
+
+
+  const user =
+    parseJSON(localStorage.getItem('hospital_active_user')) ||
+    parseJSON(localStorage.getItem('nobicare_user')) ||
+    {};
+
+
+  return { token, role, user };
+}
+
+
+export function writeStoredSession({ token, role, user }) {
+  const cleanRole = (role || '').trim().toLowerCase();
+  const safeUser = user || {};
+  const mrn = safeUser.mrn || safeUser.MRN;
+
+
+  // Role and user first, token last. Another tab never sees a new token with an old role.
+  localStorage.setItem('nobicare_role', cleanRole);
+  localStorage.setItem('medmind_role', cleanRole);
+  localStorage.setItem('nobicare_user', JSON.stringify(safeUser));
+  localStorage.setItem('hospital_active_user', JSON.stringify(safeUser));
+
+
+  if (cleanRole === 'patient' && mrn) {
+    localStorage.setItem('hospital_active_patient_mrn', mrn);
+  } else {
+    localStorage.removeItem('hospital_active_patient_mrn');
+  }
+
+
+  localStorage.setItem('nobicare_token', token);
+  localStorage.setItem('hospital_access_token', token);
+}
+
+
+export function clearStoredSession() {
+  SESSION_KEYS.forEach((key) => localStorage.removeItem(key));
+}
+
+
+// ---------- Automatic stale-session reset (loop-guarded) ----------
+
+
+const RESET_KEY = 'nobicare_auto_reset';   // per tab (sessionStorage)
+const RESET_LIMIT = 2;                     // max automatic resets...
+const RESET_WINDOW_MS = 60 * 1000;         // ...within this window
+let resetInFlight = false;
+
+
+function allowAutoReset() {
+  const now = Date.now();
+  let state = { count: 0, startedAt: now };
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(RESET_KEY) || 'null');
+    if (saved && now - saved.startedAt < RESET_WINDOW_MS) {
+      state = saved;
+    }
+  } catch {
+    // Bad data is ignored and the counter starts fresh.
+  }
+
+
+  if (state.count >= RESET_LIMIT) return false;
+
+
+  state.count += 1;
+  sessionStorage.setItem(RESET_KEY, JSON.stringify(state));
+  return true;
+}
+
+
+function resetStaleSession(reason) {
+  if (resetInFlight) return;
+  if (window.location.pathname === '/login') return;
+
+
+  if (!allowAutoReset()) {
+    console.warn(
+      `Automatic sign-out paused after ${RESET_LIMIT} tries within a minute. Log out manually. Reason: ${reason}`
+    );
+    return;
+  }
+
+
+  resetInFlight = true;
+  console.warn(`Signing out stale session. Reason: ${reason}`);
+  clearStoredSession();
+  window.location.replace('/login');
+}
+
+
+// ---------- Axios client ----------
 
 
 const apiClient = axios.create({
@@ -21,14 +150,12 @@ const apiClient = axios.create({
 });
 
 
-
 // Automatic Bearer Token Interceptor
 apiClient.interceptors.request.use(
   (config) => {
     const token =
       localStorage.getItem('nobicare_token') ||
       localStorage.getItem('hospital_access_token');
-
 
 
     // Send valid JWT token to FastAPI
@@ -41,18 +168,26 @@ apiClient.interceptors.request.use(
 );
 
 
-
-// Response Interceptor for Error Handling
+// Response Interceptor: resets a stale session, then lets the page show its own error
 apiClient.interceptors.response.use(
   (response) => response,
   (error) => {
-    if (error.response && error.response.status === 401) {
-      console.warn('Unauthorized request. Token may be expired.');
+    const status = error.response?.status;
+    const detail = String(error.response?.data?.detail || '');
+    const url = String(error.config?.url || '');
+    const isLoginCall = url.includes('/api/auth/login');
+
+
+    if (!isLoginCall && status === 401) {
+      resetStaleSession('token rejected (401)');
+    } else if (!isLoginCall && status === 403 && /only doctors/i.test(detail)) {
+      resetStaleSession('role mismatch (403)');
     }
+
+
     return Promise.reject(error);
   }
 );
-
 
 
 // 1. Authentication Services
@@ -60,7 +195,6 @@ export const authService = {
   login: async (arg1, arg2) => {
     let username = '';
     let password = '';
-
 
 
     if (typeof arg1 === 'object' && arg1 !== null) {
@@ -72,12 +206,10 @@ export const authService = {
     }
 
 
-
     const payload = {
       username: (username || '').trim(),
       password: (password || '').trim(),
     };
-
 
 
     const response = await apiClient.post('/api/auth/login', payload);
@@ -85,16 +217,13 @@ export const authService = {
     const token = data.accessToken || data.access_token || data.token;
 
 
-
     if (token) {
-      localStorage.setItem('nobicare_token', token);
-      localStorage.setItem('hospital_access_token', token);
-      if (data.user) {
-        localStorage.setItem('nobicare_user', JSON.stringify(data.user));
-        localStorage.setItem('hospital_active_user', JSON.stringify(data.user));
-      }
+      writeStoredSession({
+        token,
+        role: data.role || data.user?.role,
+        user: data.user,
+      });
     }
-
 
 
     return data;
@@ -112,13 +241,9 @@ export const authService = {
     return response.data;
   },
   logout: () => {
-    localStorage.removeItem('nobicare_token');
-    localStorage.removeItem('hospital_access_token');
-    localStorage.removeItem('nobicare_user');
-    localStorage.removeItem('hospital_active_user');
+    clearStoredSession();
   },
 };
-
 
 
 // 2. Queue & OPD Token Services
@@ -192,7 +317,6 @@ export const queueService = {
 };
 
 
-
 // 3. Clinical, Vitals & Prescription Services
 export const clinicalService = {
   getPatientEncounters: async (mrn) => {
@@ -236,10 +360,11 @@ export const clinicalService = {
     );
     return response.data;
   },
+  // Prescriptions history: GET /api/clinical/prescriptions?mrn=...
   getPatientPrescriptions: async (mrn) => {
-    const response = await apiClient.get(
-      `/api/clinical/prescriptions/patient/${mrn}`
-    );
+    const response = await apiClient.get('/api/clinical/prescriptions', {
+      params: { mrn },
+    });
     return response.data;
   },
   addPatientPrescription: async (rxData) => {
@@ -256,7 +381,6 @@ export const clinicalService = {
     return response.data;
   },
 };
-
 
 
 // 4. AI & Diagnostics Services
@@ -308,7 +432,6 @@ export const aiService = {
     return response.data;
   },
 };
-
 
 
 // 5. Operations & Resource Services
@@ -363,7 +486,6 @@ export const opsService = {
   },
 
 
-
   // Admissions (doctor only for writes and orders)
   // One-step admit: admission + consultation + deposit + orders + tests + token close
   admitPatient: async (admitData) => {
@@ -404,8 +526,26 @@ export const opsService = {
     const response = await apiClient.get('/api/ops/price-list', { params });
     return response.data;
   },
-};
 
+
+  // OPD orders suggested by the doctor during consultation.
+  // They are charged on the OPD visit bill (or on the admission bill if the token is admitted).
+  getOpdTokenOrders: async (tokenId) => {
+    const response = await apiClient.get(`/api/ops/opd-tokens/${tokenId}/orders`);
+    return response.data;
+  },
+  addOpdOrder: async (tokenId, orderData) => {
+    const response = await apiClient.post(
+      `/api/ops/opd-tokens/${tokenId}/orders`,
+      orderData
+    );
+    return response.data;
+  },
+  deleteOpdOrder: async (orderId) => {
+    const response = await apiClient.delete(`/api/ops/opd-orders/${orderId}`);
+    return response.data;
+  },
+};
 
 
 // 6. Symptom Checker Masters (pick-only lists for diagnoses and symptoms)
@@ -424,6 +564,223 @@ export const mastersService = {
   },
 };
 
+
+// 7. Admin Payment Masters (payment methods and types, read and saved in the database)
+// Nothing is deleted. Turn items off with isActive: false.
+export const paymentMasterService = {
+  getPaymentMasters: async () => {
+    const response = await apiClient.get('/api/ops/payment-masters');
+    return response.data;
+  },
+  createPaymentMethod: async (methodData) => {
+    const response = await apiClient.post(
+      '/api/ops/payment-masters/methods',
+      methodData
+    );
+    return response.data;
+  },
+  updatePaymentMethod: async (code, methodData) => {
+    const response = await apiClient.patch(
+      `/api/ops/payment-masters/methods/${code}`,
+      methodData
+    );
+    return response.data;
+  },
+  createPaymentType: async (code, typeData) => {
+    const response = await apiClient.post(
+      `/api/ops/payment-masters/methods/${code}/types`,
+      typeData
+    );
+    return response.data;
+  },
+  updatePaymentType: async (code, typeId, typeData) => {
+    const response = await apiClient.patch(
+      `/api/ops/payment-masters/methods/${code}/types/${typeId}`,
+      typeData
+    );
+    return response.data;
+  },
+};
+
+
+// 8. Admin Ward & Bed Masters (live wards and beds, saved in the database)
+// Bed edit and delete only work while the bed is VACANT. Delete also needs no admission history.
+export const wardMasterService = {
+  getWardMasters: async () => {
+    const response = await apiClient.get('/api/ops/ward-masters');
+    return response.data;
+  },
+  createWard: async (name) => {
+    const response = await apiClient.post('/api/ops/ward-masters/wards', { name });
+    return response.data;
+  },
+  renameWard: async (wardId, name) => {
+    const response = await apiClient.patch(
+      `/api/ops/ward-masters/wards/${wardId}`,
+      { name }
+    );
+    return response.data;
+  },
+  deleteWard: async (wardId) => {
+    const response = await apiClient.delete(`/api/ops/ward-masters/wards/${wardId}`);
+    return response.data;
+  },
+  createBed: async (bedData) => {
+    const response = await apiClient.post('/api/ops/ward-masters/beds', bedData);
+    return response.data;
+  },
+  updateBed: async (bedId, bedData) => {
+    const response = await apiClient.patch(
+      `/api/ops/ward-masters/beds/${bedId}`,
+      bedData
+    );
+    return response.data;
+  },
+  deleteBed: async (bedId) => {
+    const response = await apiClient.delete(`/api/ops/ward-masters/beds/${bedId}`);
+    return response.data;
+  },
+};
+
+
+// 9. Admin Price List Masters (medicines, injections, IV fluids and tests)
+// Nothing is deleted. Turn items off with isActive: false.
+// TEST rows: only the price and on/off can change. Names and units are fixed.
+export const priceMasterService = {
+  getPriceMasters: async (itemType) => {
+    const params = itemType ? { item_type: itemType } : {};
+    const response = await apiClient.get('/api/ops/price-masters', { params });
+    return response.data;
+  },
+  createPriceItem: async (itemData) => {
+    const response = await apiClient.post('/api/ops/price-masters', itemData);
+    return response.data;
+  },
+  updatePriceItem: async (itemId, itemData) => {
+    const response = await apiClient.patch(
+      `/api/ops/price-masters/${itemId}`,
+      itemData
+    );
+    return response.data;
+  },
+};
+
+
+// 10. Admin Diseases & Symptoms Masters (includes inactive rows)
+// Symptom original names are locked after creation. Only the display name and on/off can change.
+// Disease ICD-10 codes are typed by a person only.
+export const clinicalMasterService = {
+  getDiseaseMasters: async () => {
+    const response = await apiClient.get('/api/ops/clinical-masters/diseases');
+    return response.data;
+  },
+  createDisease: async (diseaseData) => {
+    const response = await apiClient.post(
+      '/api/ops/clinical-masters/diseases',
+      diseaseData
+    );
+    return response.data;
+  },
+  updateDisease: async (diseaseId, diseaseData) => {
+    const response = await apiClient.patch(
+      `/api/ops/clinical-masters/diseases/${diseaseId}`,
+      diseaseData
+    );
+    return response.data;
+  },
+  getSymptomMasters: async () => {
+    const response = await apiClient.get('/api/ops/clinical-masters/symptoms');
+    return response.data;
+  },
+  createSymptom: async (symptomData) => {
+    const response = await apiClient.post(
+      '/api/ops/clinical-masters/symptoms',
+      symptomData
+    );
+    return response.data;
+  },
+  updateSymptom: async (symptomId, symptomData) => {
+    const response = await apiClient.patch(
+      `/api/ops/clinical-masters/symptoms/${symptomId}`,
+      symptomData
+    );
+    return response.data;
+  },
+};
+
+
+// 11. Custom Billing (admin manages the list; receptionist adds lines to bills)
+// Nothing is deleted. Turn items off with isActive: false.
+// Bill lines take the item name and default price. The receptionist can change the price on the line.
+export const customBillingService = {
+  // Admin: every item, including turned-off ones
+  getCustomItems: async () => {
+    const response = await apiClient.get('/api/ops/custom-billing');
+    return response.data;
+  },
+  // Receptionist: active items only, for the picker on a bill
+  getActiveCustomItems: async () => {
+    const response = await apiClient.get('/api/ops/custom-billing/active');
+    return response.data;
+  },
+  createCustomItem: async (itemData) => {
+    const response = await apiClient.post('/api/ops/custom-billing', itemData);
+    return response.data;
+  },
+  updateCustomItem: async (itemId, itemData) => {
+    const response = await apiClient.patch(
+      `/api/ops/custom-billing/${itemId}`,
+      itemData
+    );
+    return response.data;
+  },
+  // Receptionist: add a custom line to an admission bill. Body: { customItemId, price? }
+  addCustomLineToAdmission: async (admissionId, lineData) => {
+    const response = await apiClient.post(
+      `/api/ops/admissions/${admissionId}/custom-items`,
+      lineData
+    );
+    return response.data;
+  },
+  // Receptionist: add a custom line to an OPD visit bill. Body: { customItemId, price? }
+  addCustomLineToOpdVisit: async (tokenId, lineData) => {
+    const response = await apiClient.post(
+      `/api/ops/opd-visits/${tokenId}/custom-items`,
+      lineData
+    );
+    return response.data;
+  },
+  // Receptionist: change the price on an admission custom line. Body: { price }
+  changeAdmissionCustomPrice: async (orderId, price) => {
+    const response = await apiClient.patch(
+      `/api/ops/admissions/orders/${orderId}/custom-price`,
+      { price }
+    );
+    return response.data;
+  },
+  // Receptionist: change the price on an OPD custom line. Body: { price }
+  changeOpdCustomPrice: async (orderId, price) => {
+    const response = await apiClient.patch(
+      `/api/ops/opd-orders/${orderId}/custom-price`,
+      { price }
+    );
+    return response.data;
+  },
+};
+
+
+// 12. Admission Advance (admin sets one fixed amount; zero turns it off)
+// Applies to admissions made after the change.
+export const admissionAdvanceService = {
+  getAdmissionAdvance: async () => {
+    const response = await apiClient.get('/api/ops/admission-advance');
+    return response.data;
+  },
+  setAdmissionAdvance: async (amount) => {
+    const response = await apiClient.put('/api/ops/admission-advance', { amount });
+    return response.data;
+  },
+};
 
 
 export default apiClient;

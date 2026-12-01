@@ -1,10 +1,14 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from "react";
+import {
+  readStoredSession,
+  writeStoredSession,
+  clearStoredSession,
+  SESSION_KEYS,
+  VALID_ROLES,
+} from "../services/api";
 
 
 const AuthContext = createContext(null);
-
-
-const VALID_ROLES = ["patient", "receptionist", "doctor", "admin", "super_admin"];
 
 
 // Old demo-data keys from the mock version. Removed once on load.
@@ -18,16 +22,6 @@ const ROLE_LABELS = {
   admin: "System Admin",
   super_admin: "Super Admin",
 };
-
-
-function readJSON(key, fallback = null) {
-  try {
-    const raw = localStorage.getItem(key);
-    return raw ? JSON.parse(raw) : fallback;
-  } catch {
-    return fallback;
-  }
-}
 
 
 function getName(u) {
@@ -49,19 +43,22 @@ function getStaffId(u) {
 
 
 export function AuthProvider({ children }) {
-  const [token, setToken] = useState(() => {
-    return localStorage.getItem("nobicare_token") || localStorage.getItem("hospital_access_token") || null;
-  });
+  // One session object (token, role, user), read from storage once on load.
+  const [session, setSession] = useState(readStoredSession);
+
+  // The role the UI shows. Starts as the real login role.
+  // switchWorkspace can change it in memory only. Nothing is written to storage.
+  const [viewRole, setViewRole] = useState(session.role);
+
+  const token = session.token;
+  const activeUser = session.user;
+  const activeRoleView = viewRole;
 
 
-  const [activeRoleView, setActiveRoleView] = useState(() => {
-    const hasToken = localStorage.getItem("nobicare_token") || localStorage.getItem("hospital_access_token");
-    const stored = localStorage.getItem("medmind_role");
-    return hasToken && VALID_ROLES.includes(stored) ? stored : null;
-  });
-
-
-  const [activeUser, setActiveUser] = useState(() => readJSON("hospital_active_user", null));
+  const applySession = useCallback((next) => {
+    setSession(next);
+    setViewRole(next.role);
+  }, []);
 
 
   // One-time cleanup of the old mock data
@@ -70,23 +67,17 @@ export function AuthProvider({ children }) {
   }, []);
 
 
-  // Keep session keys in sync
+  // Another tab logged in, logged out, or switched account: follow the stored session.
+  // This keeps the role on screen in line with the token that requests send.
   useEffect(() => {
-    if (activeRoleView) {
-      localStorage.setItem("medmind_role", activeRoleView);
-    } else {
-      localStorage.removeItem("medmind_role");
-    }
-  }, [activeRoleView]);
-
-
-  useEffect(() => {
-    if (activeUser) {
-      localStorage.setItem("hospital_active_user", JSON.stringify(activeUser));
-    } else {
-      localStorage.removeItem("hospital_active_user");
-    }
-  }, [activeUser]);
+    const onStorage = (e) => {
+      if (e.key === null || SESSION_KEYS.includes(e.key)) {
+        applySession(readStoredSession());
+      }
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, [applySession]);
 
 
   // Role-specific details, built only from the live user
@@ -191,71 +182,60 @@ export function AuthProvider({ children }) {
 
 
   // Store the real backend login result
-  const login = useCallback((role, authToken, userPayload) => {
-    const cleanRole = (role || "").trim().toLowerCase();
+  const login = useCallback(
+    (role, authToken, userPayload) => {
+      const cleanRole = (role || "").trim().toLowerCase();
 
 
-    if (!VALID_ROLES.includes(cleanRole) || !authToken) {
-      return { success: false, error: "Invalid login response." };
-    }
+      if (!VALID_ROLES.includes(cleanRole) || !authToken) {
+        return { success: false, error: "Invalid login response." };
+      }
 
 
-    const payload = userPayload || {};
+      const payload = userPayload || {};
 
 
-    setToken(authToken);
-    setActiveRoleView(cleanRole);
-    setActiveUser(payload);
+      writeStoredSession({ token: authToken, role: cleanRole, user: payload });
+      applySession({ token: authToken, role: cleanRole, user: payload });
 
 
-    localStorage.setItem("nobicare_token", authToken);
-    localStorage.setItem("hospital_access_token", authToken);
-    localStorage.setItem("nobicare_role", cleanRole);
-
-
-    const mrn = payload.mrn || payload.MRN;
-    if (cleanRole === "patient" && mrn) {
-      localStorage.setItem("hospital_active_patient_mrn", mrn);
-    } else {
-      localStorage.removeItem("hospital_active_patient_mrn");
-    }
-
-
-    return { success: true, user: payload };
-  }, []);
+      return { success: true, user: payload };
+    },
+    [applySession]
+  );
 
 
   const logout = useCallback(() => {
-    localStorage.removeItem("nobicare_token");
-    localStorage.removeItem("hospital_access_token");
-    localStorage.removeItem("nobicare_role");
-    localStorage.removeItem("medmind_role");
-    localStorage.removeItem("hospital_active_user");
-    localStorage.removeItem("hospital_active_patient_mrn");
-    setToken(null);
-    setActiveRoleView(null);
-    setActiveUser(null);
-  }, []);
+    clearStoredSession();
+    applySession({ token: null, role: null, user: null });
+  }, [applySession]);
 
 
-  // UI-only view switch, limited to valid roles. Real permissions are enforced by the backend.
-  const switchWorkspace = useCallback((role) => {
-    const cleanRole = (role || "").trim().toLowerCase();
-    if (VALID_ROLES.includes(cleanRole) && token) {
-      setActiveRoleView(cleanRole);
-    }
-  }, [token]);
+  // In-memory view switch only. Storage is not changed, and the backend still checks the real token.
+  const switchWorkspace = useCallback(
+    (role) => {
+      const cleanRole = (role || "").trim().toLowerCase();
+      if (VALID_ROLES.includes(cleanRole) && token) {
+        setViewRole(cleanRole);
+      }
+    },
+    [token]
+  );
 
 
-  // Merge profile edits into the live user (in memory and localStorage)
+  // Merge profile edits into the live user (in memory and in storage)
   const updateCurrentRoleProfile = useCallback((updatedProfile, updatedDetails) => {
-    if (!activeRoleView) return;
-    setActiveUser((prev) => ({
-      ...(prev || {}),
-      ...(updatedProfile || {}),
-      ...(updatedDetails || {}),
-    }));
-  }, [activeRoleView]);
+    setSession((prev) => {
+      if (!prev.role) return prev;
+      const user = {
+        ...(prev.user || {}),
+        ...(updatedProfile || {}),
+        ...(updatedDetails || {}),
+      };
+      writeStoredSession({ token: prev.token, role: prev.role, user });
+      return { ...prev, user };
+    });
+  }, []);
 
 
   return (

@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 
 
+
 // Role-specific navigation links for all 5 roles
 const NAV_LINKS = {
   super_admin: [
@@ -50,6 +51,7 @@ const NAV_LINKS = {
   receptionist: [
     { name: 'Reception & Intake', path: '/receptionist-desk', icon: UserPlus },
     { name: 'Booking Requests', path: '/receptionist-requests', icon: ClipboardList },
+    { name: 'Billing', path: '/receptionist-billing', icon: Receipt },
     { name: 'Live Token Queue', path: '/patient-token', icon: Ticket },
     { name: 'Care Team Chat', path: '/care-messages', icon: MessageSquare },
     { name: 'Front Desk AI', path: '/ai-assistant', icon: Bot },
@@ -67,8 +69,10 @@ const NAV_LINKS = {
 };
 
 
+
 export default function Sidebar() {
   const { user, activeRoleView } = useAuth();
+
 
   // Identity comes only from the live session (auth context / login payload).
   // No localStorage demo profiles and no hardcoded fallback names.
@@ -82,7 +86,9 @@ export default function Sidebar() {
     '—';
   const avatar = user?.avatar || null;
 
+
   const activeLinks = NAV_LINKS[role] || NAV_LINKS.patient;
+
 
 
   const getBadgeStyle = () => {
@@ -101,6 +107,7 @@ export default function Sidebar() {
   };
 
 
+
   const getWorkspaceTitle = () => {
     switch (role) {
       case 'super_admin':
@@ -117,12 +124,14 @@ export default function Sidebar() {
   };
 
 
+
   const initials = (name || 'User')
     .split(' ')
     .filter(Boolean)
     .slice(0, 2)
     .map((n) => n[0].toUpperCase())
     .join('');
+
 
 
   return (
@@ -144,6 +153,7 @@ export default function Sidebar() {
         </div>
 
 
+
         {/* Active Workspace Status Tag */}
         <div className="px-6 py-2.5 bg-blue-950/40 border-b border-blue-900/30 flex items-center justify-between flex-shrink-0">
           <span className="text-[11px] font-extrabold text-blue-300/80 uppercase tracking-wider">
@@ -156,11 +166,13 @@ export default function Sidebar() {
         </div>
 
 
+
         {/* Navigation Items */}
         <nav className="px-3.5 py-4 space-y-1.5 overflow-y-auto flex-1 custom-scrollbar">
           <div className="px-3 pb-1.5 text-[10px] font-black text-blue-300/50 uppercase tracking-widest">
             {getWorkspaceTitle()}
           </div>
+
 
 
           {activeLinks.map((item) => {
@@ -184,6 +196,7 @@ export default function Sidebar() {
           })}
         </nav>
       </div>
+
 
 
       {/* User Footer Profile Card */}

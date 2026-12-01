@@ -17,6 +17,8 @@ import ConfirmDialog from '../../components/common/ConfirmDialog';
 
 
 
+
+
 // Duty doctors. Kept identical to ReceptionistDeskPage until the
 // /api/ops/doctors-on-duty roster is wired in.
 const DUTY_DOCTORS = [
@@ -29,8 +31,12 @@ const DUTY_DOCTORS = [
 
 
 
+
+
 const formatRupees = (value) =>
   `₹${Number(value || 0).toLocaleString('en-IN', { maximumFractionDigits: 0 })}`;
+
+
 
 
 
@@ -46,11 +52,15 @@ const describeApiError = (err) => {
 
 
 
+
+
 const hasDoctorChoice = (preferred) => {
   const text = String(preferred || '').trim();
   if (!text) return false;
   return !/no preference|not selected/i.test(text);
 };
+
+
 
 
 
@@ -60,8 +70,14 @@ const suggestDoctor = (req) => {
   if (exact) return exact;
 
 
+
+
+
   const pick = (keyword) =>
     DUTY_DOCTORS.find((d) => d.department.toLowerCase().includes(keyword)) || DUTY_DOCTORS[0];
+
+
+
 
 
   const text = `${req.symptoms || ''} ${preferred}`.toLowerCase();
@@ -71,6 +87,8 @@ const suggestDoctor = (req) => {
   if (/accident|emergency|severe|bleeding/.test(text)) return pick('emergency');
   return pick('family');
 };
+
+
 
 
 
@@ -90,6 +108,8 @@ const normalizeRequest = (r) => ({
 
 
 
+
+
 export default function ReceptionistRequestsPage() {
   const [requests, setRequests] = useState([]);
   const [opdQueue, setOpdQueue] = useState([]);
@@ -102,6 +122,9 @@ export default function ReceptionistRequestsPage() {
   const [notice, setNotice] = useState('');
 
 
+
+
+
   // Assignment modal state
   const [selectedReq, setSelectedReq] = useState(null);
   const [chosenDoctor, setChosenDoctor] = useState(DUTY_DOCTORS[0].doctor);
@@ -110,9 +133,14 @@ export default function ReceptionistRequestsPage() {
   const [consultFee, setConsultFee] = useState(DUTY_DOCTORS[0].fee);
 
 
+
+
+
   // Decline confirmation state
   const [pendingDecline, setPendingDecline] = useState(null);
   const [isDeclining, setIsDeclining] = useState(false);
+
+
 
 
 
@@ -124,6 +152,9 @@ export default function ReceptionistRequestsPage() {
     ]);
 
 
+
+
+
     if (reqsRes.status === 'fulfilled' && Array.isArray(reqsRes.value)) {
       setRequests(reqsRes.value.map(normalizeRequest));
       setLoadError('');
@@ -132,10 +163,15 @@ export default function ReceptionistRequestsPage() {
     }
 
 
+
+
+
     if (queueRes.status === 'fulfilled' && Array.isArray(queueRes.value)) {
       setOpdQueue(queueRes.value);
     }
   }, []);
+
+
 
 
 
@@ -147,11 +183,15 @@ export default function ReceptionistRequestsPage() {
 
 
 
+
+
   const handleManualRefresh = async () => {
     setIsRefreshing(true);
     await loadState();
     setTimeout(() => setIsRefreshing(false), 400);
   };
+
+
 
 
 
@@ -167,6 +207,8 @@ export default function ReceptionistRequestsPage() {
 
 
 
+
+
   const handleDoctorChange = (name) => {
     setChosenDoctor(name);
     const match = DUTY_DOCTORS.find((d) => d.doctor === name);
@@ -179,10 +221,15 @@ export default function ReceptionistRequestsPage() {
 
 
 
+
+
   // Approve on the backend. If it fails, show the error and create nothing.
   const handleAssignDoctorAndQueue = async (e) => {
     e.preventDefault();
     if (!selectedReq) return;
+
+
+
 
 
     const fee = Number(consultFee);
@@ -192,8 +239,14 @@ export default function ReceptionistRequestsPage() {
     }
 
 
+
+
+
     setIsSubmitting(true);
     setActionError('');
+
+
+
 
 
     try {
@@ -216,6 +269,8 @@ export default function ReceptionistRequestsPage() {
 
 
 
+
+
   // Step 1: the Decline button only opens the confirmation dialog.
   const handleDecline = (req) => {
     setActionError('');
@@ -224,13 +279,23 @@ export default function ReceptionistRequestsPage() {
 
 
 
+
+
   // Step 2: the dialog's "Yes" button sends the reject to the backend.
   const handleDeclineConfirmed = async () => {
     if (!pendingDecline) return;
     const req = pendingDecline;
 
+
+
+
+
     setIsDeclining(true);
     setActionError('');
+
+
+
+
 
     try {
       await queueService.rejectRequest(req.id);
@@ -247,10 +312,14 @@ export default function ReceptionistRequestsPage() {
 
 
 
+
+
   const handleDeclineCancelled = () => {
     if (isDeclining) return;
     setPendingDecline(null);
   };
+
+
 
 
 
@@ -269,7 +338,12 @@ export default function ReceptionistRequestsPage() {
 
 
 
+
+
   const pendingCount = requests.filter((r) => r.status === 'PENDING').length;
+
+
+
 
 
   const tabLabel = {
@@ -278,6 +352,8 @@ export default function ReceptionistRequestsPage() {
     REJECTED: 'Declined',
     ALL: 'All',
   };
+
+
 
 
 
@@ -299,6 +375,9 @@ export default function ReceptionistRequestsPage() {
         </div>
 
 
+
+
+
         <button
           onClick={handleManualRefresh}
           className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold bg-white border border-slate-200 text-slate-700 shadow-sm hover:bg-slate-50 transition-all ${
@@ -309,6 +388,9 @@ export default function ReceptionistRequestsPage() {
           <span>Sync Requests</span>
         </button>
       </div>
+
+
+
 
 
       {/* Banners */}
@@ -332,6 +414,9 @@ export default function ReceptionistRequestsPage() {
       )}
 
 
+
+
+
       {/* KPI Stats */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-5">
         <div className="p-5 rounded-3xl bg-amber-50/70 border border-amber-200/80 shadow-sm">
@@ -343,13 +428,11 @@ export default function ReceptionistRequestsPage() {
           <span className="text-xs text-amber-700 mt-0.5 block">Patients waiting for doctor selection</span>
         </div>
 
-
         <div className="p-5 rounded-3xl bg-white border border-slate-200/80 shadow-sm">
           <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">Active in Queue Line</span>
           <div className="text-3xl font-bold text-teal-800 mt-2 tabular-nums">{opdQueue.length} In Line</div>
           <span className="text-xs text-slate-500 mt-0.5 block">Live OPD tokens from the database</span>
         </div>
-
 
         <div className="p-5 rounded-3xl bg-white border border-slate-200/80 shadow-sm">
           <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">Doctors Available</span>
@@ -357,6 +440,9 @@ export default function ReceptionistRequestsPage() {
           <span className="text-xs text-slate-500 font-semibold mt-0.5 block">Roster list (live roster pending)</span>
         </div>
       </div>
+
+
+
 
 
       {/* Main Table */}
@@ -379,6 +465,9 @@ export default function ReceptionistRequestsPage() {
           </div>
 
 
+
+
+
           <div className="relative min-w-[280px]">
             <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
             <input
@@ -390,6 +479,9 @@ export default function ReceptionistRequestsPage() {
             />
           </div>
         </div>
+
+
+
 
 
         <div className="overflow-x-auto">
@@ -421,12 +513,18 @@ export default function ReceptionistRequestsPage() {
                     </td>
 
 
+
+
+
                     <td className="py-4 px-5 max-w-xs">
                       <div className="flex items-start gap-1.5">
                         <Thermometer className="w-3.5 h-3.5 text-rose-500 shrink-0 mt-0.5" />
                         <span className="font-semibold text-slate-800">{req.symptoms}</span>
                       </div>
                     </td>
+
+
+
 
 
                     <td className="py-4 px-5">
@@ -441,10 +539,16 @@ export default function ReceptionistRequestsPage() {
                     </td>
 
 
+
+
+
                     <td className="py-4 px-5 text-slate-500 tabular-nums">
                       {req.requestedAt}
                       {req.requestedDate && <span className="block text-[10px] text-slate-400">{req.requestedDate}</span>}
                     </td>
+
+
+
 
 
                     <td className="py-4 px-5">
@@ -467,6 +571,9 @@ export default function ReceptionistRequestsPage() {
                         </span>
                       )}
                     </td>
+
+
+
 
 
                     <td className="py-4 px-5 text-right">
@@ -507,6 +614,9 @@ export default function ReceptionistRequestsPage() {
       </div>
 
 
+
+
+
       {/* Assignment Modal */}
       {selectedReq && (
         <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4">
@@ -532,10 +642,16 @@ export default function ReceptionistRequestsPage() {
             </div>
 
 
+
+
+
             <div className="p-4 rounded-2xl bg-rose-50/70 border border-rose-100 text-xs space-y-1">
               <span className="font-bold text-rose-900 block">Patient's Reported Illness / Symptoms:</span>
               <p className="text-slate-700 italic">"{selectedReq.symptoms}"</p>
             </div>
+
+
+
 
 
             <form onSubmit={handleAssignDoctorAndQueue} className="space-y-4">
@@ -553,6 +669,9 @@ export default function ReceptionistRequestsPage() {
                   ))}
                 </select>
               </div>
+
+
+
 
 
               <div className="grid grid-cols-2 gap-3">
@@ -579,13 +698,22 @@ export default function ReceptionistRequestsPage() {
               </div>
 
 
+
+
+
               <div className="p-3.5 rounded-2xl bg-teal-50/80 border border-teal-200 text-xs text-teal-950 flex items-center gap-2.5">
                 <Ticket className="w-4 h-4 text-teal-700 shrink-0" />
                 <span>Issues a token in the database and places the patient in the live queue.</span>
               </div>
 
 
+
+
+
               {actionError && <p className="text-xs text-rose-700">{actionError}</p>}
+
+
+
 
 
               <div className="pt-2 flex justify-end gap-2.5">
@@ -616,6 +744,9 @@ export default function ReceptionistRequestsPage() {
           </div>
         </div>
       )}
+
+
+
 
 
       {/* Decline Confirmation Dialog */}

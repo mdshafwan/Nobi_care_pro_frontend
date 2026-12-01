@@ -1,348 +1,710 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { Chart as ChartJS, ArcElement, Tooltip, Legend } from 'chart.js';
-import { 
-  Plus, 
-  X, 
-  TrendingUp, 
-  TrendingDown, 
-  DollarSign, 
-  FileSpreadsheet, 
-  CheckCircle2, 
-  AlertCircle,
-  ShieldCheck,
-  Calendar,
-  Building2,
-  BedDouble,
+import {
+  TrendingUp,
+  TrendingDown,
+  Wallet,
+  FileSpreadsheet,
   Search,
-  Filter,
+  X,
   Download,
   CreditCard,
   RefreshCw,
-  Wallet,
+  AlertCircle,
+  ShieldCheck,
+  ArrowDownRight,
   ArrowUpRight,
-  ArrowDownRight
+  Plus,
 } from 'lucide-react';
-import { useAuth } from '../../context/AuthContext';
-import { opsService } from '../../services/api';
+import apiClient, { opsService, paymentMasterService } from '../../services/api';
+
+
+
+
 
 ChartJS.register(ArcElement, Tooltip, Legend);
 
-const INITIAL_TRANSACTIONS = [
-  { id: 'TXN-9021', date: '2025-02-23', desc: 'Patient Consultation & CBC Triage', type: 'income', accountName: 'Axis Bank Credit Card Terminal', amount: 150.00, createdBy: 'Reception Intake' },
-  { id: 'TXN-9022', date: '2025-02-23', desc: 'Emergency Trauma Care & Bed Tariff Settlement', type: 'income', accountName: 'Emergency Triage Cash Desk', amount: 650.00, createdBy: 'ER Triage Desk' },
-  { id: 'TXN-9023', date: '2025-02-22', desc: 'MRI Machine Cryocooler Maintenance & Servicing', type: 'expense', accountName: 'HDFC Hospital Operating A/C', amount: 1200.00, createdBy: 'Biomedical Engineering' },
-  { id: 'TXN-9024', date: '2025-02-22', desc: 'Automated Hematology Lab Reagent Restock', type: 'expense', accountName: 'SBI Medical Treasury A/C', amount: 450.50, createdBy: 'Pathology Diagnostics' },
-  { id: 'TXN-9025', date: '2025-02-21', desc: 'Cardiology Telemetry & Lipid Panel Batch', type: 'income', accountName: 'Stripe Healthcare Gateway', amount: 800.00, createdBy: 'Billing Department' },
-  { id: 'TXN-9026', date: '2025-02-20', desc: 'Attending Physician On-Call Roster Stipend', type: 'expense', accountName: 'HDFC Hospital Operating A/C', amount: 2800.00, createdBy: 'Hospital Administration' }
-];
+
+
+
+
+// Ledger transaction types.
+// Legacy "OPD Consultation Fee" rows are not shown, same as billing.
+const DEPOSIT = 'Admission Deposit';
+const SETTLEMENT = 'Bill Settlement';
+const REFUND = 'Deposit Refund';
+const RETURN_REFUND = 'Return Refund';
+const MANUAL_INCOME = 'Manual Income';
+const MANUAL_EXPENSE = 'Manual Expense';
+
+
+
+const LEDGER_TYPES = [DEPOSIT, SETTLEMENT, REFUND, RETURN_REFUND, MANUAL_INCOME, MANUAL_EXPENSE];
+const REFUND_TYPES = [REFUND, RETURN_REFUND];
+const MANUAL_TYPES = [MANUAL_INCOME, MANUAL_EXPENSE];
+// Rows that take money out. They are stored as negative amounts.
+const OUT_TYPES = [REFUND, RETURN_REFUND, MANUAL_EXPENSE];
+
+
+
+// Filter values that cover more than one transaction type
+const REFUNDS_FILTER = 'REFUNDS';
+const MANUAL_FILTER = 'MANUAL';
+
+
+
+const MAX_AMOUNT = 10000000;
+const ENTRY_URL = '/api/ops/financial-ledger/manual';
+
+
+
+
+
+const TYPE_LABELS = {
+  [DEPOSIT]: 'Deposit',
+  [SETTLEMENT]: 'Settlement',
+  [REFUND]: 'Refund',
+  [RETURN_REFUND]: 'Return refund',
+  [MANUAL_INCOME]: 'Manual income',
+  [MANUAL_EXPENSE]: 'Manual expense',
+};
+
+
+
+
+
+const CHART_COLORS = ['#10b981', '#2563eb', '#f59e0b', '#8b5cf6', '#64748b', '#dc2626'];
+
+
+
+
+
+const inrFormatter = new Intl.NumberFormat('en-IN', {
+  style: 'currency',
+  currency: 'INR',
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
+
+
+
+
+
+const formatINR = (value) => inrFormatter.format(Number(value) || 0);
+
+
+
+
+
+// Money in is positive. Money out is always negative, whatever sign the row was stored with.
+const signedAmount = (row) => {
+  const amount = Math.abs(Number(row.amount) || 0);
+  return OUT_TYPES.includes(row.transactionType) ? -amount : amount;
+};
+
+
+
+
+
+const formatDateTime = (value) => {
+  if (!value) return '—';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '—';
+  return date.toLocaleString('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+};
+
+
+
+
+
+// Reads the backend's error text. Falls back to a plain message.
+const errorText = (err, fallback) => {
+  if (!err?.response) return 'Could not reach the backend.';
+  const detail = err.response.data?.detail;
+  if (typeof detail === 'string' && detail.trim()) return detail;
+  if (Array.isArray(detail) && detail.length) {
+    return detail.map((d) => d.msg).filter(Boolean).join(' ') || fallback;
+  }
+  return fallback;
+};
+
+
+
+
+
+const EMPTY_FORM = {
+  entryType: 'INCOME',
+  amount: '',
+  reason: '',
+  methodCode: '',
+  typeId: '',
+  reference: '',
+};
+
+
+
+
 
 export default function AdminLedgerPage() {
-  const { user } = useAuth();
-  const [isLoading, setIsLoading] = useState(false);
+  const [isLoading, setIsLoading] = useState(true);
+  const [pageError, setPageError] = useState('');
 
-  // 1. Transactions state linked to localStorage
-  const [transactions, setTransactions] = useState(() => {
-    try {
-      const saved = localStorage.getItem('hospital_ledger_transactions');
-      return saved ? JSON.parse(saved) : INITIAL_TRANSACTIONS;
-    } catch (e) {
-      return INITIAL_TRANSACTIONS;
-    }
-  });
 
-  // 2. Read Payment Accounts from System Masters
-  const [paymentAccounts, setPaymentAccounts] = useState(() => {
-    try {
-      const saved = localStorage.getItem('hospital_payment_types');
-      return saved ? JSON.parse(saved) : [];
-    } catch (e) {
-      return [];
-    }
-  });
 
-  // 3. Read Ward Master to compute Inpatient Bed Tariffs & Capacity
-  const [wardMaster, setWardMaster] = useState(() => {
-    try {
-      const saved = localStorage.getItem('hospital_ward_master');
-      return saved ? JSON.parse(saved) : [];
-    } catch (e) {
-      return [];
-    }
-  });
 
-  // Filter & Search States
+
+  // Live data from the backend
+  const [ledgerRows, setLedgerRows] = useState([]);
+  const [paymentMethods, setPaymentMethods] = useState([]);
+
+
+
+
+
+  // Filters
   const [searchQuery, setSearchQuery] = useState('');
-  const [typeFilter, setTypeFilter] = useState('all'); // 'all' | 'income' | 'expense'
-  const [accountFilter, setAccountFilter] = useState('all');
+  const [typeFilter, setTypeFilter] = useState('all');
+  const [methodFilter, setMethodFilter] = useState('all');
 
-  // Modal State
-  const [isModalOpen, setIsModalOpen] = useState(false);
-  const [transType, setTransType] = useState('income');
-  const [transDesc, setTransDesc] = useState('');
-  const [transAmount, setTransAmount] = useState('');
-  const [transAccount, setTransAccount] = useState('');
 
-  // Toast Notification State
+
+
+
+  // Add entry form
+  const [showForm, setShowForm] = useState(false);
+  const [form, setForm] = useState(EMPTY_FORM);
+  const [formError, setFormError] = useState('');
+  const [isSaving, setIsSaving] = useState(false);
+
+
+
+
+
+  // Local UI toasts only. Nothing here is saved.
   const [toasts, setToasts] = useState([]);
 
-  // Chart Ref
+
+
+
+
   const chartRef = useRef(null);
   const chartInstanceRef = useRef(null);
 
+
+
+
+
   const showToast = useCallback((message, type = 'success') => {
-    const id = Date.now();
+    const id = Date.now() + Math.random();
     setToasts((prev) => [...prev, { id, message, type }]);
     setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
     }, 3500);
   }, []);
 
-  // Fetch live ledger updates from backend API with dual-engine fallback
-  const fetchLedgerData = useCallback(async () => {
+
+
+
+
+  // ---------- Load from the backend ----------
+
+
+
+
+
+  const loadLedger = useCallback(async () => {
     setIsLoading(true);
-    try {
-      const response = await opsService.getFinancialLedger();
-      if (response && response.data && Array.isArray(response.data.transactions)) {
-        if (response.data.transactions.length > 0) {
-          setTransactions(response.data.transactions);
-          localStorage.setItem('hospital_ledger_transactions', JSON.stringify(response.data.transactions));
-        }
-      }
-    } catch (err) {
-      // Graceful offline fallback to current localStorage state
-      console.warn('Backend ledger offline; maintaining local audited entries:', err?.message);
-    } finally {
-      setIsLoading(false);
+    const [ledgerRes, methodsRes] = await Promise.allSettled([
+      opsService.getFinancialLedger(),
+      paymentMasterService.getPaymentMasters(),
+    ]);
+
+
+
+
+
+    const failures = [];
+
+
+
+
+
+    if (ledgerRes.status === 'fulfilled') {
+      setLedgerRows(Array.isArray(ledgerRes.value) ? ledgerRes.value : []);
+    } else {
+      failures.push(`Ledger: ${errorText(ledgerRes.reason, 'could not load.')}`);
     }
+
+
+
+
+
+    if (methodsRes.status === 'fulfilled') {
+      setPaymentMethods(Array.isArray(methodsRes.value) ? methodsRes.value : []);
+    } else {
+      failures.push(`Payment methods: ${errorText(methodsRes.reason, 'could not load.')}`);
+    }
+
+
+
+
+
+    setPageError(failures.join(' '));
+    setIsLoading(false);
   }, []);
 
-  useEffect(() => {
-    fetchLedgerData();
-  }, [fetchLedgerData]);
 
-  // Sync transactions to localStorage on update
-  useEffect(() => {
-    try {
-      localStorage.setItem('hospital_ledger_transactions', JSON.stringify(transactions));
-    } catch (e) {
-      console.error('Failed to sync transactions to storage:', e);
-    }
-  }, [transactions]);
 
-  // Keep Masters data synchronized across tabs & window storage events
-  useEffect(() => {
-    const handleStorageChange = () => {
-      try {
-        const savedAccounts = localStorage.getItem('hospital_payment_types');
-        if (savedAccounts) setPaymentAccounts(JSON.parse(savedAccounts));
 
-        const savedWards = localStorage.getItem('hospital_ward_master');
-        if (savedWards) setWardMaster(JSON.parse(savedWards));
-      } catch (e) {
-        console.error('Storage sync error:', e);
+
+  useEffect(() => {
+    loadLedger();
+  }, [loadLedger]);
+
+
+
+
+
+  // ---------- Derived data ----------
+
+
+
+
+
+  const methodLabelByCode = useMemo(() => {
+    const map = {};
+    paymentMethods.forEach((m) => {
+      map[m.code] = m.label;
+    });
+    return map;
+  }, [paymentMethods]);
+
+
+
+
+
+  // Only active methods can be chosen for a new entry
+  const methodOptions = useMemo(
+    () => paymentMethods.filter((m) => m.isActive !== false),
+    [paymentMethods]
+  );
+
+
+
+
+
+  // Ledger rows only, newest first
+  const ledgerOnlyRows = useMemo(() => {
+    return ledgerRows
+      .filter((r) => LEDGER_TYPES.includes(r.transactionType))
+      .sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
+  }, [ledgerRows]);
+
+
+
+
+
+  const totals = useMemo(() => {
+    let collected = 0;
+    let out = 0;
+    ledgerOnlyRows.forEach((r) => {
+      const value = signedAmount(r);
+      if (value >= 0) {
+        collected += value;
+      } else {
+        out += value;
       }
+    });
+    return {
+      collected,
+      out,
+      net: collected + out,
+      count: ledgerOnlyRows.length,
     };
+  }, [ledgerOnlyRows]);
 
-    window.addEventListener('storage', handleStorageChange);
-    return () => window.removeEventListener('storage', handleStorageChange);
-  }, []);
 
-  const formatCurrency = (amount) => {
-    return new Intl.NumberFormat('en-US', { 
-      style: 'currency', 
-      currency: 'USD',
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2
-    }).format(amount);
+
+
+
+  // Net per payment method, including negative methods. Used for the list under the chart.
+  const methodNets = useMemo(() => {
+    const byMethod = {};
+    ledgerOnlyRows.forEach((r) => {
+      const key = r.paymentMethod || 'UNKNOWN';
+      byMethod[key] = (byMethod[key] || 0) + signedAmount(r);
+    });
+    return Object.entries(byMethod).map(([code, value]) => ({
+      code,
+      label: methodLabelByCode[code] || code,
+      value,
+    }));
+  }, [ledgerOnlyRows, methodLabelByCode]);
+
+
+
+
+
+  // Money in per payment method. Only positive slices can be drawn in the doughnut.
+  const chartSlices = useMemo(() => {
+    const byMethod = {};
+    ledgerOnlyRows.forEach((r) => {
+      const value = signedAmount(r);
+      if (value <= 0) return;
+      const key = r.paymentMethod || 'UNKNOWN';
+      byMethod[key] = (byMethod[key] || 0) + value;
+    });
+    return Object.entries(byMethod).map(([code, value]) => ({
+      label: methodLabelByCode[code] || code,
+      value,
+    }));
+  }, [ledgerOnlyRows, methodLabelByCode]);
+
+
+
+
+
+  const filteredRows = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase();
+    return ledgerOnlyRows.filter((r) => {
+      if (typeFilter === REFUNDS_FILTER) {
+        if (!REFUND_TYPES.includes(r.transactionType)) return false;
+      } else if (typeFilter === MANUAL_FILTER) {
+        if (!MANUAL_TYPES.includes(r.transactionType)) return false;
+      } else if (typeFilter !== 'all' && r.transactionType !== typeFilter) {
+        return false;
+      }
+      if (methodFilter !== 'all' && r.paymentMethod !== methodFilter) return false;
+      if (!query) return true;
+      return [r.id, r.patientName, r.mrn, r.reference, r.paymentType, r.note].some(
+        (value) => value && String(value).toLowerCase().includes(query)
+      );
+    });
+  }, [ledgerOnlyRows, searchQuery, typeFilter, methodFilter]);
+
+
+
+
+
+  const channelText = (row) => {
+    const method = methodLabelByCode[row.paymentMethod] || row.paymentMethod || '—';
+    return row.paymentType ? `${method} · ${row.paymentType}` : method;
   };
 
-  // Dynamic Room & Bed Tariff Calculations Connected to Masters
-  let dailyRoomRevenuePotential = 0;
-  let activeInpatientRoomAccruals = 0;
-  let totalOccupiedBeds = 0;
-  let totalBedsCapacity = 0;
 
-  wardMaster.forEach((ward) => {
-    const tariff = Number(ward.tariff || ward.ratePerDay) || 0;
-    const beds = ward.beds || [];
-    const occupied = beds.filter((b) => b.status === 'Occupied').length;
-    
-    totalBedsCapacity += beds.length;
-    dailyRoomRevenuePotential += (beds.length * tariff);
-    activeInpatientRoomAccruals += (occupied * tariff);
-    totalOccupiedBeds += occupied;
-  });
 
-  // Financial Calculations
-  const totalIncome = useMemo(() => {
-    return transactions
-      .filter((t) => t.type === 'income')
-      .reduce((sum, t) => sum + Number(t.amount || 0), 0);
-  }, [transactions]);
 
-  const totalExpense = useMemo(() => {
-    return transactions
-      .filter((t) => t.type === 'expense')
-      .reduce((sum, t) => sum + Number(t.amount || 0), 0);
-  }, [transactions]);
 
-  const netProfit = totalIncome - totalExpense;
-  const margin = totalIncome > 0 ? (netProfit / totalIncome) * 100 : 0;
+  const contextText = (row) => {
+    if (row.admissionId) return 'Admission';
+    if (row.opdTokenId) return 'OPD visit';
+    return '';
+  };
 
-  // Filtered Transactions
-  const filteredTransactions = useMemo(() => {
-    return transactions.filter((t) => {
-      const matchesSearch = 
-        (t.desc && t.desc.toLowerCase().includes(searchQuery.toLowerCase())) ||
-        (t.id && t.id.toString().toLowerCase().includes(searchQuery.toLowerCase())) ||
-        (t.accountName && t.accountName.toLowerCase().includes(searchQuery.toLowerCase()));
 
-      const matchesType = typeFilter === 'all' || t.type === typeFilter;
-      const matchesAccount = accountFilter === 'all' || t.accountName === accountFilter;
 
-      return matchesSearch && matchesType && matchesAccount;
-    }).sort((a, b) => new Date(b.date) - new Date(a.date));
-  }, [transactions, searchQuery, typeFilter, accountFilter]);
 
-  // Chart Sync
+
+  // ---------- Add entry form ----------
+
+
+
+
+
+  const selectedMethod = methodOptions.find((m) => m.code === form.methodCode);
+  const activeTypes = (selectedMethod?.types || []).filter((t) => t.isActive !== false);
+  const needsReference = !!selectedMethod?.requiresReference;
+
+
+
+
+
+  const openForm = () => {
+    const first = methodOptions.find((m) => m.code === 'CASH') || methodOptions[0];
+    setForm({ ...EMPTY_FORM, methodCode: first?.code || '' });
+    setFormError('');
+    setShowForm(true);
+  };
+
+
+
+
+
+  const closeForm = () => {
+    if (isSaving) return;
+    setShowForm(false);
+    setFormError('');
+  };
+
+
+
+
+
+  const handleSaveEntry = async (e) => {
+    e.preventDefault();
+    if (isSaving) return;
+
+
+
+
+
+    const reason = form.reason.trim();
+    const amount = Math.round(Number(form.amount) * 100) / 100;
+    // Reference is only kept when the chosen method needs one
+    const reference = needsReference ? form.reference.trim() : '';
+
+
+
+
+
+    if (!reason) {
+      setFormError('Enter a reason for this entry. Nothing was saved.');
+      return;
+    }
+    if (reason.length > 255) {
+      setFormError('The reason can be at most 255 characters. Nothing was saved.');
+      return;
+    }
+    if (!Number.isFinite(amount) || amount <= 0) {
+      setFormError('Enter an amount above zero. Nothing was saved.');
+      return;
+    }
+    if (amount > MAX_AMOUNT) {
+      setFormError('The amount is too large. Nothing was saved.');
+      return;
+    }
+    if (!form.methodCode) {
+      setFormError('Choose a payment method. Nothing was saved.');
+      return;
+    }
+    if (activeTypes.length > 0 && !form.typeId) {
+      setFormError(`Choose a type for the ${selectedMethod?.label || ''} payment. Nothing was saved.`);
+      return;
+    }
+    if (needsReference && !reference) {
+      setFormError(`Enter the ${selectedMethod?.referenceLabel || 'reference'}. Nothing was saved.`);
+      return;
+    }
+    if (reference.length > 100) {
+      setFormError('The reference can be at most 100 characters. Nothing was saved.');
+      return;
+    }
+
+
+
+
+
+    const body = {
+      entryType: form.entryType,
+      amount,
+      reason,
+      paymentMethod: form.methodCode,
+      paymentTypeId: activeTypes.length > 0 ? Number(form.typeId) : null,
+      reference: reference || null,
+    };
+
+
+
+
+
+    setIsSaving(true);
+    setFormError('');
+    try {
+      const res = await apiClient.post(ENTRY_URL, body);
+      const message = res?.data?.message || 'Manual entry saved.';
+      setShowForm(false);
+      setForm(EMPTY_FORM);
+      showToast(message, 'success');
+      loadLedger();
+    } catch (err) {
+      setFormError(errorText(err, 'The entry could not be saved. Nothing was saved.'));
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+
+
+
+
+  // ---------- Chart ----------
+
+
+
+
+
   useEffect(() => {
-    if (!chartRef.current) return;
-    if (chartInstanceRef.current) chartInstanceRef.current.destroy();
+    if (chartInstanceRef.current) {
+      chartInstanceRef.current.destroy();
+      chartInstanceRef.current = null;
+    }
+
+
+
+
+
+    if (!chartRef.current || chartSlices.length === 0) {
+      return undefined;
+    }
+
+
+
+
 
     const ctx = chartRef.current.getContext('2d');
     chartInstanceRef.current = new ChartJS(ctx, {
       type: 'doughnut',
       data: {
-        labels: ['Total Collections', 'Operational Debits'],
+        labels: chartSlices.map((s) => s.label),
         datasets: [
           {
-            data: [totalIncome || 1, totalExpense || 0],
-            backgroundColor: ['#10b981', '#ef4444'],
-            hoverBackgroundColor: ['#059669', '#dc2626'],
+            data: chartSlices.map((s) => s.value),
+            backgroundColor: chartSlices.map((_, i) => CHART_COLORS[i % CHART_COLORS.length]),
             borderWidth: 2,
             borderColor: '#ffffff',
-            hoverOffset: 6
-          }
-        ]
+            hoverOffset: 6,
+          },
+        ],
       },
       options: {
         responsive: true,
         maintainAspectRatio: false,
+        cutout: '74%',
         plugins: {
           legend: {
             position: 'bottom',
             labels: {
-              font: { family: 'Plus Jakarta Sans', weight: '700', size: 11 },
+              font: { size: 11, weight: '700' },
               padding: 16,
               usePointStyle: true,
-              pointStyle: 'circle'
-            }
+              pointStyle: 'circle',
+            },
           },
           tooltip: {
+            backgroundColor: '#0f172a',
+            padding: 10,
+            cornerRadius: 10,
             callbacks: {
-              label: (context) => {
-                const label = context.label || '';
-                const value = context.parsed || 0;
-                return ` ${label}: ${formatCurrency(value)}`;
-              }
-            }
-          }
+              label: (context) => ` ${context.label}: ${formatINR(context.parsed)}`,
+            },
+          },
         },
-        cutout: '74%'
-      }
+      },
     });
 
+
+
+
+
     return () => {
-      if (chartInstanceRef.current) chartInstanceRef.current.destroy();
+      if (chartInstanceRef.current) {
+        chartInstanceRef.current.destroy();
+        chartInstanceRef.current = null;
+      }
     };
-  }, [totalIncome, totalExpense]);
+  }, [chartSlices]);
 
-  // Record New Transaction & Write to Audit Trail
-  const handleSaveTransaction = (e) => {
-    e.preventDefault();
-    const amountNum = parseFloat(transAmount);
 
-    if (!transDesc.trim() || isNaN(amountNum) || amountNum <= 0) {
-      showToast('Please provide a valid description and amount.', 'danger');
-      return;
-    }
 
-    const defaultAcc = paymentAccounts[0]?.name || 'HDFC Hospital Operating A/C';
-    const selectedAccount = transAccount || defaultAcc;
-    const newId = `TXN-${Math.floor(1000 + Math.random() * 9000)}`;
 
-    const newTrans = {
-      id: newId,
-      date: new Date().toISOString().split('T')[0],
-      desc: transDesc.trim(),
-      type: transType,
-      accountName: selectedAccount,
-      amount: amountNum,
-      createdBy: user?.name ? `${user.name} (${(user.role || 'ADMIN').toUpperCase()})` : 'Alexander Vance (ADMIN)'
-    };
 
-    setTransactions((prev) => [newTrans, ...prev]);
+  // ---------- Export ----------
 
-    // Record in Tamper-Evident Hospital Audit Log
-    try {
-      const existingAudit = JSON.parse(localStorage.getItem('hospital_audit_log') || '[]');
-      const auditEntry = {
-        id: `AUD-${Date.now()}`,
-        timestamp: new Date().toISOString(),
-        user: user?.name || 'Alexander Vance',
-        role: user?.role || 'admin',
-        action: 'LEDGER_TRANSACTION_POSTED',
-        details: `Posted ${transType.toUpperCase()} of $${amountNum.toFixed(2)} - ${transDesc.trim()} (${selectedAccount})`,
-        status: 'VERIFIED'
-      };
-      localStorage.setItem('hospital_audit_log', JSON.stringify([auditEntry, ...existingAudit]));
-    } catch (err) {
-      console.error('Failed to log audit event:', err);
-    }
 
-    setIsModalOpen(false);
-    setTransDesc('');
-    setTransAmount('');
-    setTransAccount('');
-    showToast(
-      `${transType === 'income' ? 'Income' : 'Expense'} entry of ${formatCurrency(amountNum)} recorded to Ledger!`,
-      'success'
-    );
-  };
 
-  // Export Ledger as CSV
+
+
   const handleExportCSV = () => {
-    if (filteredTransactions.length === 0) {
-      showToast('No ledger transactions available to export.', 'danger');
+    if (filteredRows.length === 0) {
+      showToast('No records to export.', 'danger');
       return;
     }
 
-    const headers = ['Transaction ID', 'Date', 'Description', 'Type', 'Account / Channel', 'Amount (USD)', 'Authorized By'];
-    const rows = filteredTransactions.map((t) => [
-      t.id,
-      t.date,
-      `"${t.desc.replace(/"/g, '""')}"`,
-      t.type.toUpperCase(),
-      `"${(t.accountName || 'Operating A/C').replace(/"/g, '""')}"`,
-      t.type === 'income' ? t.amount.toFixed(2) : `-${t.amount.toFixed(2)}`,
-      `"${(t.createdBy || 'Authorized Admin').replace(/"/g, '""')}"`
+
+
+
+
+    const esc = (value) => `"${String(value ?? '').replace(/"/g, '""')}"`;
+
+
+
+
+
+    const headers = [
+      'Transaction ID',
+      'Date',
+      'Type',
+      'Patient',
+      'MRN',
+      'Channel',
+      'Reference',
+      'Note',
+      'Amount (INR)',
+    ];
+
+
+
+
+
+    const rows = filteredRows.map((r) => [
+      esc(r.id),
+      esc(r.createdAt || ''),
+      esc(TYPE_LABELS[r.transactionType] || r.transactionType),
+      esc(r.patientName || ''),
+      esc(r.mrn || ''),
+      esc(channelText(r)),
+      esc(r.reference || ''),
+      esc(r.note || ''),
+      signedAmount(r).toFixed(2),
     ]);
 
-    const csvContent = 'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows.map((e) => e.join(','))].join('\n');
-    const encodedUri = encodeURI(csvContent);
+
+
+
+
+    const csv = [headers.join(','), ...rows.map((cols) => cols.join(','))].join('\n');
+    // BOM so Excel reads the ₹ sign correctly
+    const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `Hospital_Ledger_${new Date().toISOString().split('T')[0]}.csv`);
+    link.href = url;
+    link.download = `Hospital_Ledger_${new Date().toISOString().split('T')[0]}.csv`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    URL.revokeObjectURL(url);
 
-    showToast('Ledger exported to CSV successfully.', 'info');
+
+
+
+
+    showToast('Ledger exported to CSV.', 'info');
   };
+
+
+
+
+
+  // ---------- Render ----------
+
+
+
+
 
   return (
     <div className="flex-1 flex flex-col min-w-0 overflow-hidden font-['Plus_Jakarta_Sans',sans-serif] bg-[#FAFAF8]">
-      {/* Toast Notification Container */}
+
+
+
+
+
+      {/* Toasts */}
       <div className="fixed bottom-5 right-5 z-50 flex flex-col gap-3 pointer-events-none">
         {toasts.map((toast) => (
           <div
@@ -363,137 +725,234 @@ export default function AdminLedgerPage() {
         ))}
       </div>
 
-      {/* ADD TRANSACTION MODAL */}
-      {isModalOpen && (
-        <div className="fixed inset-0 bg-[#0c1a30]/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl max-w-md w-full p-7 shadow-2xl border border-slate-200/80 space-y-5 animate-in fade-in zoom-in-95 duration-200">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-4">
+
+
+
+
+      {/* Add entry modal */}
+      {showForm && (
+        <div className="fixed inset-0 z-40 bg-slate-900/40 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSaveEntry}
+            className="bg-white rounded-3xl border border-slate-200 shadow-xl w-full max-w-lg p-6 space-y-4"
+          >
+            <div className="flex items-start justify-between">
               <div>
-                <span className="text-[10px] font-extrabold uppercase tracking-widest text-rose-600">
-                  Financial Ledger
-                </span>
-                <h3 className="text-lg font-bold text-slate-900">Post Financial Entry</h3>
+                <h3 className="text-base font-bold text-slate-900">Add Manual Entry</h3>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  For income or expenses that are not billing rows.
+                </p>
               </div>
               <button
-                onClick={() => setIsModalOpen(false)}
-                className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-500 font-bold transition"
+                type="button"
+                onClick={closeForm}
+                className="text-slate-400 hover:text-slate-600"
+                title="Close"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <form onSubmit={handleSaveTransaction} className="space-y-4 text-xs">
-              <div>
-                <label className="font-bold text-slate-700 block mb-1">Transaction Type</label>
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setTransType('income')}
-                    className={`py-2.5 px-3 rounded-xl font-bold flex items-center justify-center gap-2 border transition ${
-                      transType === 'income'
-                        ? 'bg-emerald-50 border-emerald-500 text-emerald-700 shadow-sm'
-                        : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
-                    }`}
-                  >
-                    <ArrowDownRight className="w-4 h-4 text-emerald-600" />
-                    Income (Credit)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setTransType('expense')}
-                    className={`py-2.5 px-3 rounded-xl font-bold flex items-center justify-center gap-2 border transition ${
-                      transType === 'expense'
-                        ? 'bg-rose-50 border-rose-500 text-rose-700 shadow-sm'
-                        : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
-                    }`}
-                  >
-                    <ArrowUpRight className="w-4 h-4 text-rose-600" />
-                    Expense (Debit)
-                  </button>
-                </div>
-              </div>
 
+
+
+
+            {/* Entry type */}
+            <div>
+              <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">Type</span>
+              <div className="grid grid-cols-2 gap-2 mt-1">
+                <button
+                  type="button"
+                  onClick={() => setForm({ ...form, entryType: 'INCOME' })}
+                  className={`py-2 rounded-xl text-xs font-bold border transition ${
+                    form.entryType === 'INCOME'
+                      ? 'bg-emerald-50 text-emerald-700 border-emerald-300'
+                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  Income (money in)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setForm({ ...form, entryType: 'EXPENSE' })}
+                  className={`py-2 rounded-xl text-xs font-bold border transition ${
+                    form.entryType === 'EXPENSE'
+                      ? 'bg-rose-50 text-rose-700 border-rose-300'
+                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  Expense (money out)
+                </button>
+              </div>
+            </div>
+
+
+
+
+
+            {/* Amount */}
+            <div>
+              <label className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">
+                Amount (₹)
+              </label>
+              <input
+                type="number"
+                min="0"
+                step="0.01"
+                value={form.amount}
+                onChange={(e) => setForm({ ...form, amount: e.target.value })}
+                className="w-full mt-1 px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm font-semibold text-slate-800 focus:outline-none focus:border-slate-400"
+                placeholder="0.00"
+              />
+            </div>
+
+
+
+
+
+            {/* Reason */}
+            <div>
+              <label className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">
+                Reason
+              </label>
+              <input
+                type="text"
+                maxLength={255}
+                value={form.reason}
+                onChange={(e) => setForm({ ...form, reason: e.target.value })}
+                className="w-full mt-1 px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm font-medium text-slate-800 focus:outline-none focus:border-slate-400"
+                placeholder="For example: canteen rent received"
+              />
+            </div>
+
+
+
+
+
+            {/* Payment method */}
+            <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="font-bold text-slate-700 block mb-1">
-                  Settlement Account / Channel <span className="text-slate-400 font-normal">(Payment Masters)</span>
+                <label className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">
+                  Payment method
                 </label>
                 <select
-                  value={transAccount}
-                  onChange={(e) => setTransAccount(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-rose-500/20 focus:border-rose-600 font-bold text-slate-800 transition"
+                  value={form.methodCode}
+                  onChange={(e) =>
+                    setForm({ ...form, methodCode: e.target.value, typeId: '', reference: '' })
+                  }
+                  className="w-full mt-1 px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-700 focus:outline-none focus:border-slate-400"
                 >
-                  {paymentAccounts.length > 0 ? (
-                    paymentAccounts.map((acc) => (
-                      <option key={acc.id} value={acc.name}>
-                        {acc.name} {acc.accountNo ? `(${acc.accountNo})` : ''}
-                      </option>
-                    ))
-                  ) : (
-                    <>
-                      <option value="HDFC Hospital Operating A/C">HDFC Hospital Operating A/C (Default)</option>
-                      <option value="Axis Bank Credit Card Terminal">Axis Bank Credit Card Terminal</option>
-                      <option value="Emergency Triage Cash Desk">Emergency Triage Cash Desk</option>
-                      <option value="Stripe Healthcare Gateway">Stripe Healthcare Gateway</option>
-                      <option value="SBI Medical Treasury A/C">SBI Medical Treasury A/C</option>
-                    </>
-                  )}
+                  {methodOptions.length === 0 && <option value="">No methods</option>}
+                  {methodOptions.map((m) => (
+                    <option key={m.code} value={m.code}>
+                      {m.label}
+                    </option>
+                  ))}
                 </select>
               </div>
 
+
+
+
+
+              {activeTypes.length > 0 ? (
+                <div>
+                  <label className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">
+                    Type
+                  </label>
+                  <select
+                    value={form.typeId}
+                    onChange={(e) => setForm({ ...form, typeId: e.target.value })}
+                    className="w-full mt-1 px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-700 focus:outline-none focus:border-slate-400"
+                  >
+                    <option value="">Choose type</option>
+                    {activeTypes.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ) : (
+                <div />
+              )}
+            </div>
+
+
+
+
+
+            {/* Reference: only for methods that need one */}
+            {needsReference && (
               <div>
-                <label className="font-bold text-slate-700 block mb-1">Description / Clinical Purpose</label>
+                <label className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">
+                  {selectedMethod?.referenceLabel || 'Reference'}
+                </label>
                 <input
                   type="text"
-                  required
-                  placeholder="e.g., Inpatient Room Tariff Settlement, Lab OCR Reagent Purchase"
-                  value={transDesc}
-                  onChange={(e) => setTransDesc(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-rose-500/20 focus:border-rose-600 transition font-medium"
+                  maxLength={100}
+                  value={form.reference}
+                  onChange={(e) => setForm({ ...form, reference: e.target.value })}
+                  className="w-full mt-1 px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm font-medium text-slate-800 focus:outline-none focus:border-slate-400"
                 />
               </div>
+            )}
 
-              <div>
-                <label className="font-bold text-slate-700 block mb-1">Amount ($ USD)</label>
-                <div className="relative">
-                  <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400 font-bold">
-                    $
-                  </div>
-                  <input
-                    type="number"
-                    required
-                    placeholder="0.00"
-                    min="0.01"
-                    step="0.01"
-                    value={transAmount}
-                    onChange={(e) => setTransAmount(e.target.value)}
-                    className="w-full pl-8 pr-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-rose-500/20 focus:border-rose-600 font-bold tabular-nums text-slate-900 transition"
-                  />
-                </div>
-              </div>
 
-              <div className="pt-3 border-t border-slate-100 flex justify-end gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => setIsModalOpen(false)}
-                  className="px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 font-bold transition"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="px-5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold shadow-md shadow-rose-600/20 transition cursor-pointer"
-                >
-                  Save to Ledger
-                </button>
+
+
+
+            <p className="text-[11px] text-slate-500 font-semibold">
+              Entries cannot be edited or deleted after saving. The time is the moment you save.
+            </p>
+
+
+
+
+
+            {formError && (
+              <div className="flex items-start gap-2 p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-semibold">
+                <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
+                <span>{formError}</span>
               </div>
-            </form>
-          </div>
+            )}
+
+
+
+
+
+            <div className="flex items-center justify-end gap-3 pt-1">
+              <button
+                type="button"
+                onClick={closeForm}
+                disabled={isSaving}
+                className="px-4 py-2 bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 rounded-xl text-xs font-bold transition disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={isSaving}
+                className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-bold transition disabled:opacity-50"
+              >
+                {isSaving ? 'Saving...' : 'Save entry'}
+              </button>
+            </div>
+          </form>
         </div>
       )}
 
-      {/* DASHBOARD BODY */}
+
+
+
+
       <main className="flex-1 overflow-y-auto p-6 lg:p-8 space-y-6">
-        {/* Page Header Title */}
+
+
+
+
+
+        {/* Page header */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
             <div className="flex items-center gap-2">
@@ -501,53 +960,79 @@ export default function AdminLedgerPage() {
                 Administration
               </span>
               <span className="text-[10px] font-extrabold uppercase tracking-widest text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-200">
-                Audited Matrix
+                Live Records
               </span>
             </div>
-            <h2 className="text-2xl font-black text-slate-900 tracking-tight mt-1 flex items-center gap-3">
+            <h2 className="text-2xl font-black text-slate-900 tracking-tight mt-1">
               Hospital Operational Ledger
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Synchronized tracking of clinical collections, ward tariff accruals, and merchant settlements.
+              Deposits, bill settlements, refunds and manual income and expenses.
             </p>
           </div>
 
+
+
+
+
           <div className="flex items-center gap-3 self-start sm:self-auto">
             <button
-              onClick={fetchLedgerData}
+              onClick={loadLedger}
               disabled={isLoading}
-              className="p-2.5 bg-white border border-slate-200 hover:bg-slate-50 text-slate-600 rounded-xl transition shadow-sm"
-              title="Refresh ledger state"
+              className="p-2.5 bg-white border border-slate-200 hover:bg-slate-50 text-slate-600 rounded-xl transition shadow-sm disabled:opacity-50"
+              title="Refresh ledger"
             >
               <RefreshCw className={`w-4 h-4 ${isLoading ? 'animate-spin text-rose-600' : ''}`} />
             </button>
 
+
+
+
+
             <button
               onClick={handleExportCSV}
               className="px-3.5 py-2.5 bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 rounded-xl text-xs font-bold transition flex items-center gap-2 shadow-sm cursor-pointer"
-              title="Export filtered records as CSV"
+              title="Export the filtered records as CSV"
             >
               <Download className="w-4 h-4 text-slate-500" />
               <span>Export CSV</span>
             </button>
 
+
+
+
+
             <button
-              onClick={() => {
-                if (paymentAccounts.length > 0) setTransAccount(paymentAccounts[0].name);
-                setIsModalOpen(true);
-              }}
-              className="px-4 py-2.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-bold shadow-md shadow-rose-600/20 transition flex items-center justify-center gap-2 cursor-pointer"
+              onClick={openForm}
+              disabled={isLoading || methodOptions.length === 0}
+              className="px-3.5 py-2.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-bold transition flex items-center gap-2 shadow-sm cursor-pointer disabled:opacity-50"
+              title="Add a manual income or expense entry"
             >
-              <Plus className="w-4 h-4 stroke-[2.5]" />
-              <span>Add New Entry</span>
+              <Plus className="w-4 h-4" />
+              <span>Add Entry</span>
             </button>
           </div>
         </div>
 
-        {/* Dynamic KPI Row */}
+
+
+
+
+        {/* Page-level error */}
+        {pageError && (
+          <div className="flex items-start gap-2 p-4 rounded-2xl bg-red-50 border border-red-200 text-red-700 text-xs font-semibold">
+            <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
+            <span>{pageError}</span>
+          </div>
+        )}
+
+
+
+
+
+        {/* KPI cards */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
-          {/* Total Collections */}
-          <div className="bg-white p-6 rounded-3xl border border-slate-200/80 shadow-sm relative overflow-hidden group hover:border-emerald-200 transition">
+          <div className="bg-white p-6 rounded-3xl border border-slate-200/80 shadow-sm hover:border-emerald-200 transition">
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
                 Total Collections
@@ -557,217 +1042,370 @@ export default function AdminLedgerPage() {
               </div>
             </div>
             <div className="text-3xl font-extrabold tabular-nums text-emerald-600 mt-2">
-              {formatCurrency(totalIncome)}
+              {formatINR(totals.collected)}
             </div>
             <span className="text-[11px] text-slate-500 font-semibold mt-1 block">
-              Consultations, Labs & Settlements
+              Deposits, settlements and manual income
             </span>
           </div>
 
-          {/* Inpatient Tariff Accrual from Masters */}
-          <div className="bg-white p-6 rounded-3xl border border-slate-200/80 shadow-sm relative overflow-hidden group hover:border-blue-200 transition">
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
-                Inpatient Bed Accruals
-              </span>
-              <div className="w-8 h-8 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center">
-                <BedDouble className="w-4 h-4" />
-              </div>
-            </div>
-            <div className="text-3xl font-extrabold tabular-nums text-blue-600 mt-2">
-              {formatCurrency(activeInpatientRoomAccruals)}
-            </div>
-            <span className="text-[11px] text-slate-500 font-semibold tabular-nums mt-1 block">
-              {totalOccupiedBeds} Active Beds @ Ward Tariffs (${dailyRoomRevenuePotential.toFixed(0)} Max)
-            </span>
-          </div>
 
-          {/* Total Expenses */}
-          <div className="bg-white p-6 rounded-3xl border border-slate-200/80 shadow-sm relative overflow-hidden group hover:border-rose-200 transition">
+
+
+
+          <div className="bg-white p-6 rounded-3xl border border-slate-200/80 shadow-sm hover:border-rose-200 transition">
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
-                Operating Debits
+                Money Out
               </span>
               <div className="w-8 h-8 rounded-xl bg-rose-50 text-rose-600 flex items-center justify-center">
                 <TrendingDown className="w-4 h-4" />
               </div>
             </div>
             <div className="text-3xl font-extrabold tabular-nums text-rose-600 mt-2">
-              {formatCurrency(totalExpense)}
+              {formatINR(totals.out)}
             </div>
             <span className="text-[11px] text-slate-500 font-semibold mt-1 block">
-              Salaries, Reagents & Overheads
+              Refunds and manual expenses
             </span>
           </div>
 
-          {/* Net Margin */}
-          <div className="bg-white p-6 rounded-3xl border border-slate-200/80 shadow-sm relative overflow-hidden group hover:border-slate-300 transition">
+
+
+
+
+          <div className="bg-white p-6 rounded-3xl border border-slate-200/80 shadow-sm hover:border-slate-300 transition">
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
-                Net Operating Balance
+                Net Receipts
               </span>
               <div className="w-8 h-8 rounded-xl bg-slate-100 text-slate-700 flex items-center justify-center">
-                <DollarSign className="w-4 h-4" />
+                <Wallet className="w-4 h-4" />
               </div>
             </div>
             <div className="text-3xl font-extrabold tabular-nums text-slate-900 mt-2">
-              {netProfit < 0 ? `-${formatCurrency(Math.abs(netProfit))}` : formatCurrency(netProfit)}
+              {formatINR(totals.net)}
             </div>
-            <span className={`text-[11px] font-bold tabular-nums mt-1 block ${netProfit >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
-              Operating Margin: {margin.toFixed(1)}%
+            <span className="text-[11px] text-slate-500 font-semibold mt-1 block">
+              Money in minus money out
+            </span>
+          </div>
+
+
+
+
+
+          <div className="bg-white p-6 rounded-3xl border border-slate-200/80 shadow-sm hover:border-blue-200 transition">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
+                Records
+              </span>
+              <div className="w-8 h-8 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center">
+                <FileSpreadsheet className="w-4 h-4" />
+              </div>
+            </div>
+            <div className="text-3xl font-extrabold tabular-nums text-slate-900 mt-2">
+              {totals.count}
+            </div>
+            <span className="text-[11px] text-slate-500 font-semibold mt-1 block">
+              Ledger rows in total
             </span>
           </div>
         </div>
 
-        {/* Main Grid: Chart & Table */}
+
+
+
+
+        {/* Chart and table */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          {/* Chart Column (4 Cols) */}
+
+
+
+
+
+          {/* Chart */}
           <div className="lg:col-span-4 bg-white p-6 lg:p-7 rounded-3xl border border-slate-200/80 shadow-sm flex flex-col justify-between">
             <div>
-              <h3 className="text-base font-bold text-slate-900">Financial Ratio Breakdown</h3>
-              <p className="text-xs text-slate-400 mt-0.5 mb-3">Total Realized Collections vs Debits</p>
+              <h3 className="text-base font-bold text-slate-900">Receipts by Payment Method</h3>
+              <p className="text-xs text-slate-400 mt-0.5 mb-3">Money in per method</p>
             </div>
 
-            <div className="relative w-full h-[250px] flex items-center justify-center">
-              <canvas ref={chartRef}></canvas>
-              <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none pb-7">
-                <span className="text-[10px] font-extrabold uppercase tracking-widest text-slate-400">Net Flow</span>
-                <span className={`text-base font-extrabold tabular-nums ${netProfit >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
-                  {formatCurrency(netProfit)}
-                </span>
+
+
+
+
+            {chartSlices.length === 0 ? (
+              <div className="h-[250px] flex items-center justify-center text-xs text-slate-400 font-medium text-center px-6">
+                {ledgerOnlyRows.length === 0
+                  ? 'No ledger records yet. Settled bills and manual entries will show here.'
+                  : 'No money in recorded yet.'}
               </div>
-            </div>
+            ) : (
+              <div className="relative w-full h-[250px] flex items-center justify-center">
+                <canvas ref={chartRef}></canvas>
+                <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none pb-7">
+                  <span className="text-[10px] font-extrabold uppercase tracking-widest text-slate-400">
+                    Collected
+                  </span>
+                  <span className="text-base font-extrabold tabular-nums text-slate-900">
+                    {formatINR(totals.collected)}
+                  </span>
+                </div>
+              </div>
+            )}
 
-            <div className="pt-4 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
+
+
+
+
+            {/* Net per method, including methods that are negative */}
+            {methodNets.length > 0 && (
+              <div className="mt-4 space-y-1.5">
+                <span className="text-[10px] font-extrabold uppercase tracking-widest text-slate-400">
+                  Net per method
+                </span>
+                {methodNets.map((m) => (
+                  <div key={m.code} className="flex items-center justify-between text-xs">
+                    <span className="font-semibold text-slate-600">{m.label}</span>
+                    <span
+                      className={`font-bold tabular-nums ${
+                        m.value < 0 ? 'text-rose-600' : 'text-slate-900'
+                      }`}
+                    >
+                      {formatINR(m.value)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+
+
+
+
+            <div className="pt-4 mt-3 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
               <span className="flex items-center gap-1.5">
                 <ShieldCheck className="w-3.5 h-3.5 text-slate-400" />
-                Audited Settlement Matrix
+                Records from the billing desk and manual entries
               </span>
-              <span className="font-bold tabular-nums text-slate-800">FY 2025</span>
             </div>
           </div>
 
-          {/* Table Column (8 Cols) */}
+
+
+
+
+          {/* Table */}
           <div className="lg:col-span-8 bg-white rounded-3xl border border-slate-200/80 shadow-sm overflow-hidden flex flex-col">
-            {/* Header & Filter Controls */}
+
+
+
+
+
+            {/* Header and filters */}
             <div className="p-6 border-b border-slate-100 space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
                   <h3 className="text-base font-bold text-slate-900">Transaction History</h3>
                   <p className="text-xs text-slate-400 mt-0.5">
-                    Synchronized double-entry records mapped across payment channels
+                    Newest first. Money out shows in red.
                   </p>
                 </div>
                 <span className="text-[11px] font-bold tabular-nums text-slate-500 uppercase tracking-wider bg-slate-50 px-3 py-1 rounded-xl border border-slate-200 self-start sm:self-auto">
-                  {filteredTransactions.length} of {transactions.length} Records
+                  {filteredRows.length} of {ledgerOnlyRows.length} Records
                 </span>
               </div>
 
-              {/* Search & Filter Bar */}
-              <div className="flex flex-col sm:flex-row items-center gap-3 pt-1">
-                {/* Search Bar */}
+
+
+
+
+              <div className="flex flex-col lg:flex-row items-stretch lg:items-center gap-3 pt-1">
+                {/* Search */}
                 <div className="relative flex-1 w-full">
                   <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
                   <input
                     type="text"
-                    placeholder="Search by description, transaction ID, or channel..."
+                    placeholder="Search by ID, patient, MRN, reference, note..."
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    className="w-full pl-9 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-rose-500/20 focus:border-rose-600 transition"
+                    className="w-full pl-9 pr-9 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-rose-500/20 focus:border-rose-600 transition"
                   />
                   {searchQuery && (
                     <button
                       onClick={() => setSearchQuery('')}
                       className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                      title="Clear search"
                     >
                       <X className="w-3.5 h-3.5" />
                     </button>
                   )}
                 </div>
 
-                {/* Type Filter Buttons */}
-                <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl w-full sm:w-auto">
-                  <button
-                    onClick={() => setTypeFilter('all')}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition flex-1 sm:flex-none ${
-                      typeFilter === 'all' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    All
-                  </button>
-                  <button
-                    onClick={() => setTypeFilter('income')}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition flex-1 sm:flex-none ${
-                      typeFilter === 'income' ? 'bg-emerald-600 text-white shadow-sm' : 'text-slate-600 hover:text-emerald-700'
-                    }`}
-                  >
-                    Income
-                  </button>
-                  <button
-                    onClick={() => setTypeFilter('expense')}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition flex-1 sm:flex-none ${
-                      typeFilter === 'expense' ? 'bg-rose-600 text-white shadow-sm' : 'text-slate-600 hover:text-rose-700'
-                    }`}
-                  >
-                    Expense
-                  </button>
+
+
+
+
+                {/* Method filter */}
+                <select
+                  value={methodFilter}
+                  onChange={(e) => setMethodFilter(e.target.value)}
+                  className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-700 focus:outline-none focus:border-rose-600"
+                >
+                  <option value="all">All methods</option>
+                  {paymentMethods.map((m) => (
+                    <option key={m.code} value={m.code}>
+                      {m.label}
+                    </option>
+                  ))}
+                </select>
+
+
+
+
+
+                {/* Type filter */}
+                <div className="flex flex-wrap items-center gap-1 bg-slate-100 p-1 rounded-xl">
+                  {[
+                    { value: 'all', label: 'All' },
+                    { value: DEPOSIT, label: 'Deposits' },
+                    { value: SETTLEMENT, label: 'Settlements' },
+                    { value: REFUNDS_FILTER, label: 'Refunds' },
+                    { value: MANUAL_FILTER, label: 'Manual' },
+                  ].map((opt) => (
+                    <button
+                      key={opt.value}
+                      onClick={() => setTypeFilter(opt.value)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${
+                        typeFilter === opt.value
+                          ? 'bg-white text-slate-900 shadow-sm'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
                 </div>
               </div>
             </div>
 
-            {/* Table Body */}
+
+
+
+
+            {/* Table body */}
             <div className="overflow-x-auto flex-1">
               <table className="w-full text-left text-xs text-slate-700">
                 <thead className="bg-slate-50 text-slate-800 font-bold uppercase text-[10px] tracking-wider border-b border-slate-100">
                   <tr>
                     <th className="py-3.5 px-5">ID & Date</th>
-                    <th className="py-3.5 px-5">Description & Channel</th>
-                    <th className="py-3.5 px-5">Type</th>
+                    <th className="py-3.5 px-5">Type & Patient</th>
+                    <th className="py-3.5 px-5">Channel & Reference</th>
                     <th className="py-3.5 px-5 text-right">Amount</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 font-medium">
-                  {filteredTransactions.map((t) => (
-                    <tr key={t.id} className="hover:bg-slate-50/80 transition">
-                      <td className="py-3.5 px-5 whitespace-nowrap">
-                        <div className="tabular-nums text-xs font-bold text-slate-800">{t.id}</div>
-                        <div className="text-[10px] tabular-nums text-slate-400 font-medium">{t.date}</div>
-                      </td>
-                      <td className="py-3.5 px-5">
-                        <div className="font-bold text-slate-900">{t.desc}</div>
-                        <div className="text-[10px] text-slate-400 font-semibold flex items-center gap-1.5 mt-0.5">
-                          <CreditCard className="w-3 h-3 text-slate-400 inline" />
-                          <span>{t.accountName || 'HDFC Hospital Operating A/C'}</span>
-                          {t.createdBy && (
-                            <span className="text-slate-300">• by {t.createdBy}</span>
+                  {filteredRows.map((r) => {
+                    const value = signedAmount(r);
+                    const isOut = OUT_TYPES.includes(r.transactionType);
+                    const isManual = MANUAL_TYPES.includes(r.transactionType);
+                    return (
+                      <tr key={r.id} className="hover:bg-slate-50/80 transition">
+                        <td className="py-3.5 px-5 whitespace-nowrap">
+                          <div className="tabular-nums text-xs font-bold text-slate-800">{r.id}</div>
+                          <div className="text-[10px] tabular-nums text-slate-400 font-medium">
+                            {formatDateTime(r.createdAt)}
+                          </div>
+                        </td>
+
+
+
+
+
+                        <td className="py-3.5 px-5">
+                          <span
+                            className={`px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider inline-flex items-center gap-1 border ${
+                              isOut
+                                ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                : r.transactionType === SETTLEMENT
+                                ? 'bg-blue-50 text-blue-700 border-blue-200'
+                                : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                            }`}
+                          >
+                            {isOut ? (
+                              <ArrowUpRight className="w-3 h-3 text-rose-600" />
+                            ) : (
+                              <ArrowDownRight className="w-3 h-3" />
+                            )}
+                            {TYPE_LABELS[r.transactionType] || r.transactionType}
+                          </span>
+                          <div className="font-bold text-slate-900 mt-1">{r.patientName || '—'}</div>
+                          {isManual ? (
+                            <div className="text-[11px] text-slate-600 font-semibold mt-0.5 whitespace-normal max-w-xs">
+                              {r.note || '—'}
+                            </div>
+                          ) : (
+                            <div className="text-[10px] text-slate-400 font-semibold tabular-nums">
+                              {r.mrn || ''}
+                              {contextText(r) && <span className="ml-2 text-slate-300">• {contextText(r)}</span>}
+                            </div>
                           )}
-                        </div>
-                      </td>
-                      <td className="py-3.5 px-5 whitespace-nowrap">
-                        <span
-                          className={`px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider inline-flex items-center gap-1 ${
-                            t.type === 'income'
-                              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                              : 'bg-rose-50 text-rose-700 border border-rose-200'
+                        </td>
+
+
+
+
+
+                        <td className="py-3.5 px-5">
+                          <div className="text-[11px] font-semibold text-slate-700 flex items-center gap-1.5">
+                            <CreditCard className="w-3 h-3 text-slate-400 inline" />
+                            <span>{channelText(r)}</span>
+                          </div>
+                          {r.reference && (
+                            <div className="text-[10px] text-slate-400 font-semibold tabular-nums mt-0.5">
+                              Ref: {r.reference}
+                            </div>
+                          )}
+                        </td>
+
+
+
+
+
+                        <td
+                          className={`py-3.5 px-5 text-right font-bold tabular-nums whitespace-nowrap text-sm ${
+                            isOut ? 'text-rose-600' : 'text-emerald-600'
                           }`}
                         >
-                          {t.type === 'income' ? <ArrowDownRight className="w-3 h-3 text-emerald-600" /> : <ArrowUpRight className="w-3 h-3 text-rose-600" />}
-                          {t.type}
-                        </span>
-                      </td>
-                      <td
-                        className={`py-3.5 px-5 text-right font-bold tabular-nums whitespace-nowrap text-sm ${
-                          t.type === 'income' ? 'text-emerald-600' : 'text-rose-600'
-                        }`}
-                      >
-                        {t.type === 'income' ? '+' : '-'}{formatCurrency(t.amount)}
+                          {value >= 0 ? `+${formatINR(value)}` : formatINR(value)}
+                        </td>
+                      </tr>
+                    );
+                  })}
+
+
+
+
+
+                  {!isLoading && filteredRows.length === 0 && (
+                    <tr>
+                      <td colSpan={4} className="text-center py-12 text-slate-400 font-medium">
+                        {ledgerOnlyRows.length === 0
+                          ? 'No ledger records yet.'
+                          : 'No records match your filters.'}
                       </td>
                     </tr>
-                  ))}
-                  {filteredTransactions.length === 0 && (
+                  )}
+
+
+
+
+
+                  {isLoading && (
                     <tr>
-                      <td colSpan="4" className="text-center py-12 text-slate-400 font-medium">
-                        No transactions match your search filter criteria.
+                      <td colSpan={4} className="text-center py-12 text-slate-400 font-medium">
+                        Loading ledger...
                       </td>
                     </tr>
                   )}
