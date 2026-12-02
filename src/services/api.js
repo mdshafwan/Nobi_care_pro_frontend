@@ -2,9 +2,11 @@ import axios from 'axios';
 
 
 
+
 // lazy loading
 // env live url
 // cors add --> (frontend to backend connectivity checking dude) verification
+
 
 
 
@@ -12,11 +14,14 @@ const API_BASE_URL = 'http://localhost:8000';
 
 
 
+
 // ---------- Session storage (single source of truth) ----------
 
 
 
+
 export const VALID_ROLES = ['patient', 'receptionist', 'doctor', 'admin'];
+
 
 
 
@@ -33,6 +38,7 @@ export const SESSION_KEYS = [
 
 
 
+
 const parseJSON = (raw) => {
   try {
     return raw ? JSON.parse(raw) : null;
@@ -43,6 +49,7 @@ const parseJSON = (raw) => {
 
 
 
+
 export function readStoredSession() {
   const token =
     localStorage.getItem('nobicare_token') || localStorage.getItem('hospital_access_token');
@@ -50,9 +57,11 @@ export function readStoredSession() {
 
 
 
+
   if (!token || !VALID_ROLES.includes(role)) {
     return { token: null, role: null, user: null };
   }
+
 
 
 
@@ -63,8 +72,10 @@ export function readStoredSession() {
 
 
 
+
   return { token, role, user };
 }
+
 
 
 
@@ -72,6 +83,7 @@ export function writeStoredSession({ token, role, user }) {
   const cleanRole = (role || '').trim().toLowerCase();
   const safeUser = user || {};
   const mrn = safeUser.mrn || safeUser.MRN;
+
 
 
 
@@ -83,11 +95,13 @@ export function writeStoredSession({ token, role, user }) {
 
 
 
+
   if (cleanRole === 'patient' && mrn) {
     localStorage.setItem('hospital_active_patient_mrn', mrn);
   } else {
     localStorage.removeItem('hospital_active_patient_mrn');
   }
+
 
 
 
@@ -97,9 +111,11 @@ export function writeStoredSession({ token, role, user }) {
 
 
 
+
 export function clearStoredSession() {
   SESSION_KEYS.forEach((key) => localStorage.removeItem(key));
 }
+
 
 
 
@@ -107,10 +123,12 @@ export function clearStoredSession() {
 
 
 
+
 const RESET_KEY = 'nobicare_auto_reset';   // per tab (sessionStorage)
 const RESET_LIMIT = 2;                     // max automatic resets...
 const RESET_WINDOW_MS = 60 * 1000;         // ...within this window
 let resetInFlight = false;
+
 
 
 
@@ -128,7 +146,9 @@ function allowAutoReset() {
 
 
 
+
   if (state.count >= RESET_LIMIT) return false;
+
 
 
 
@@ -139,9 +159,11 @@ function allowAutoReset() {
 
 
 
+
 function resetStaleSession(reason) {
   if (resetInFlight) return;
   if (window.location.pathname === '/login') return;
+
 
 
 
@@ -154,6 +176,7 @@ function resetStaleSession(reason) {
 
 
 
+
   resetInFlight = true;
   console.warn(`Signing out stale session. Reason: ${reason}`);
   clearStoredSession();
@@ -162,7 +185,9 @@ function resetStaleSession(reason) {
 
 
 
+
 // ---------- Axios client ----------
+
 
 
 
@@ -176,12 +201,14 @@ const apiClient = axios.create({
 
 
 
+
 // Automatic Bearer Token Interceptor
 apiClient.interceptors.request.use(
   (config) => {
     const token =
       localStorage.getItem('nobicare_token') ||
       localStorage.getItem('hospital_access_token');
+
 
 
 
@@ -196,6 +223,7 @@ apiClient.interceptors.request.use(
 
 
 
+
 // Response Interceptor: resets a stale session, then lets the page show its own error
 apiClient.interceptors.response.use(
   (response) => response,
@@ -204,6 +232,7 @@ apiClient.interceptors.response.use(
     const detail = String(error.response?.data?.detail || '');
     const url = String(error.config?.url || '');
     const isLoginCall = url.includes('/api/auth/login');
+
 
 
 
@@ -217,9 +246,11 @@ apiClient.interceptors.response.use(
 
 
 
+
     return Promise.reject(error);
   }
 );
+
 
 
 
@@ -228,6 +259,7 @@ export const authService = {
   login: async (arg1, arg2) => {
     let username = '';
     let password = '';
+
 
 
 
@@ -241,6 +273,7 @@ export const authService = {
 
 
 
+
     const payload = {
       username: (username || '').trim(),
       password: (password || '').trim(),
@@ -248,9 +281,11 @@ export const authService = {
 
 
 
+
     const response = await apiClient.post('/api/auth/login', payload);
     const data = response.data;
     const token = data.accessToken || data.access_token || data.token;
+
 
 
 
@@ -261,6 +296,7 @@ export const authService = {
         user: data.user,
       });
     }
+
 
 
 
@@ -281,7 +317,21 @@ export const authService = {
   logout: () => {
     clearStoredSession();
   },
+  // Logged-in user saves own profile to the database.
+  // Body keys follow ProfileUpdateRequest in api_schemas.py. Fields not sent keep their value.
+  // Returns { status, message, user } where user is the fresh profile from the server.
+  updateMyProfile: async (profileData) => {
+    const response = await apiClient.patch('/api/auth/me/profile', profileData);
+    return response.data;
+  },
+  // Logged-in user changes own password. Body keys follow PasswordChangeRequest in api_schemas.py.
+  // A wrong current password returns 400, so the session is not signed out.
+  changeMyPassword: async (passwordData) => {
+    const response = await apiClient.patch('/api/auth/me/password', passwordData);
+    return response.data;
+  },
 };
+
 
 
 
@@ -357,6 +407,7 @@ export const queueService = {
 
 
 
+
 // 3. Clinical, Vitals & Prescription Services
 export const clinicalService = {
   getPatientEncounters: async (mrn) => {
@@ -424,6 +475,7 @@ export const clinicalService = {
 
 
 
+
 // 4. AI & Diagnostics Services
 export const aiService = {
   predictDifferential: async (symptomsPayload) => {
@@ -473,6 +525,7 @@ export const aiService = {
     return response.data;
   },
 };
+
 
 
 
@@ -529,6 +582,7 @@ export const opsService = {
 
 
 
+
   // Admissions (doctor only for writes and orders)
   // One-step admit: admission + consultation + deposit + orders + tests + token close
   admitPatient: async (admitData) => {
@@ -572,6 +626,7 @@ export const opsService = {
 
 
 
+
   // OPD orders suggested by the doctor during consultation.
   // They are charged on the OPD visit bill (or on the admission bill if the token is admitted).
   getOpdTokenOrders: async (tokenId) => {
@@ -593,6 +648,7 @@ export const opsService = {
 
 
 
+
 // 6. Symptom Checker Masters (pick-only lists for diagnoses and symptoms)
 export const mastersService = {
   getDiseases: async (q = '') => {
@@ -608,6 +664,7 @@ export const mastersService = {
     return response.data;
   },
 };
+
 
 
 
@@ -647,6 +704,7 @@ export const paymentMasterService = {
     return response.data;
   },
 };
+
 
 
 
@@ -691,6 +749,7 @@ export const wardMasterService = {
 
 
 
+
 // 9. Admin Price List Masters (medicines, injections, IV fluids and tests)
 // Nothing is deleted. Turn items off with isActive: false.
 // TEST rows: only the price and on/off can change. Names and units are fixed.
@@ -712,6 +771,7 @@ export const priceMasterService = {
     return response.data;
   },
 };
+
 
 
 
@@ -756,6 +816,7 @@ export const clinicalMasterService = {
     return response.data;
   },
 };
+
 
 
 
@@ -820,6 +881,7 @@ export const customBillingService = {
 
 
 
+
 // 12. Admission Advance (admin sets one fixed amount; zero turns it off)
 // Applies to admissions made after the change.
 export const admissionAdvanceService = {
@@ -832,6 +894,7 @@ export const admissionAdvanceService = {
     return response.data;
   },
 };
+
 
 
 
@@ -892,7 +955,6 @@ export const adminUserService = {
     return response.data;
   },
 };
-
 
 
 export default apiClient;

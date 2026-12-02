@@ -8,11 +8,14 @@ import {
 } from "../services/api";
 
 
+
 const AuthContext = createContext(null);
+
 
 
 // Old demo-data keys from the mock version. Removed once on load.
 const LEGACY_DEMO_KEYS = ["hospital_profiles_db", "nobi_profiles_db"];
+
 
 
 const ROLE_LABELS = {
@@ -20,13 +23,14 @@ const ROLE_LABELS = {
   receptionist: "Front Desk",
   doctor: "Attending MD",
   admin: "System Admin",
-  super_admin: "Super Admin",
 };
+
 
 
 function getName(u) {
   return u?.fullName || u?.full_name || u?.name || "";
 }
+
 
 
 function getStaffId(u) {
@@ -42,17 +46,21 @@ function getStaffId(u) {
 }
 
 
+
 export function AuthProvider({ children }) {
   // One session object (token, role, user), read from storage once on load.
   const [session, setSession] = useState(readStoredSession);
+
 
   // The role the UI shows. Starts as the real login role.
   // switchWorkspace can change it in memory only. Nothing is written to storage.
   const [viewRole, setViewRole] = useState(session.role);
 
+
   const token = session.token;
   const activeUser = session.user;
   const activeRoleView = viewRole;
+
 
 
   const applySession = useCallback((next) => {
@@ -61,10 +69,12 @@ export function AuthProvider({ children }) {
   }, []);
 
 
+
   // One-time cleanup of the old mock data
   useEffect(() => {
     LEGACY_DEMO_KEYS.forEach((key) => localStorage.removeItem(key));
   }, []);
+
 
 
   // Another tab logged in, logged out, or switched account: follow the stored session.
@@ -80,9 +90,12 @@ export function AuthProvider({ children }) {
   }, [applySession]);
 
 
-  // Role-specific details, built only from the live user
+
+  // Role-specific details, built only from the live user.
+  // Only fields that exist in the database are listed here.
   const currentRoleData = useMemo(() => {
     if (!activeRoleView) return null;
+
 
 
     const u = activeUser || {};
@@ -91,17 +104,19 @@ export function AuthProvider({ children }) {
     const mrn = u.mrn || u.MRN || null;
 
 
+
     const profile = {
       full_name: name,
       email: u.email || "",
       phone: u.phone || "",
       dob: u.dob || "",
       gender: u.gender || "",
-      avatar: u.avatar || null,
     };
 
 
+
     const base = { role: activeRoleView, profile };
+
 
 
     switch (activeRoleView) {
@@ -112,28 +127,25 @@ export function AuthProvider({ children }) {
             mrn,
             blood_group: u.bloodGroup || u.blood_group || "",
             allergies: u.allergies || "",
-            emergency_contact: u.emergencyContact || u.emergency_contact || "",
+            address: u.address || "",
+            attendant_name: u.attendantName || "",
+            attendant_relation: u.attendantRelation || "",
+            attendant_phone: u.attendantPhone || "",
           },
         };
       case "doctor":
         return {
           ...base,
           clinician_details: {
-            license_number: staffId,
-            department: u.department || "",
+            staff_id: staffId,
+            specialty: u.department || "",
             chamber: u.chamber || "",
-            consultation_fee: u.opdFee ?? u.opd_fee ?? null,
           },
         };
       case "admin":
         return {
           ...base,
           admin_details: { employee_id: staffId, department: u.department || "" },
-        };
-      case "super_admin":
-        return {
-          ...base,
-          super_admin_details: { employee_id: staffId },
         };
       case "receptionist":
         return {
@@ -146,9 +158,11 @@ export function AuthProvider({ children }) {
   }, [activeRoleView, activeUser]);
 
 
+
   // Live user object used by the header, sidebar, and pages
   const currentUser = useMemo(() => {
     if (!activeRoleView) return null;
+
 
 
     const u = activeUser || {};
@@ -156,6 +170,7 @@ export function AuthProvider({ children }) {
     const staffId = getStaffId(u);
     const mrn = u.mrn || u.MRN || null;
     const roleLabel = ROLE_LABELS[activeRoleView] || "Staff";
+
 
 
     return {
@@ -167,11 +182,11 @@ export function AuthProvider({ children }) {
       phone: u.phone || "",
       mrn,
       badgeId: staffId,
-      avatar: u.avatar || null,
       badge: `${roleLabel} • ${activeRoleView === "patient" ? mrn || "—" : staffId || "—"}`,
       id: activeRoleView === "patient" ? mrn : staffId,
     };
   }, [activeUser, activeRoleView]);
+
 
 
   // Compatibility shim: pages that read profilesDB[role] get the live role data
@@ -181,10 +196,12 @@ export function AuthProvider({ children }) {
   }, [activeRoleView, currentRoleData]);
 
 
+
   // Store the real backend login result
   const login = useCallback(
     (role, authToken, userPayload) => {
       const cleanRole = (role || "").trim().toLowerCase();
+
 
 
       if (!VALID_ROLES.includes(cleanRole) || !authToken) {
@@ -192,11 +209,14 @@ export function AuthProvider({ children }) {
       }
 
 
+
       const payload = userPayload || {};
+
 
 
       writeStoredSession({ token: authToken, role: cleanRole, user: payload });
       applySession({ token: authToken, role: cleanRole, user: payload });
+
 
 
       return { success: true, user: payload };
@@ -205,10 +225,12 @@ export function AuthProvider({ children }) {
   );
 
 
+
   const logout = useCallback(() => {
     clearStoredSession();
     applySession({ token: null, role: null, user: null });
   }, [applySession]);
+
 
 
   // In-memory view switch only. Storage is not changed, and the backend still checks the real token.
@@ -223,19 +245,19 @@ export function AuthProvider({ children }) {
   );
 
 
-  // Merge profile edits into the live user (in memory and in storage)
-  const updateCurrentRoleProfile = useCallback((updatedProfile, updatedDetails) => {
+
+  // Save point after a profile change.
+  // Pass the `user` object from the server (PATCH /api/auth/me/profile or GET /api/auth/me).
+  // Pass the user object itself, not the whole response. Nothing is merged locally.
+  const updateCurrentRoleProfile = useCallback((freshUser) => {
+    if (!freshUser || typeof freshUser !== "object") return;
     setSession((prev) => {
-      if (!prev.role) return prev;
-      const user = {
-        ...(prev.user || {}),
-        ...(updatedProfile || {}),
-        ...(updatedDetails || {}),
-      };
-      writeStoredSession({ token: prev.token, role: prev.role, user });
-      return { ...prev, user };
+      if (!prev.token || !prev.role) return prev;
+      writeStoredSession({ token: prev.token, role: prev.role, user: freshUser });
+      return { ...prev, user: freshUser };
     });
   }, []);
+
 
 
   return (
@@ -258,6 +280,7 @@ export function AuthProvider({ children }) {
     </AuthContext.Provider>
   );
 }
+
 
 
 export function useAuth() {

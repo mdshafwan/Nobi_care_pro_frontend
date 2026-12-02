@@ -17,21 +17,20 @@ import {
   RefreshCw,
   Building2,
   Bed,
-  Droplets,
   Plus,
   Trash2,
   X,
   Loader2,
   Lock,
 } from 'lucide-react';
-import { clinicalService, queueService, opsService, mastersService } from '../../services/api';
+import apiClient, {
+  clinicalService,
+  queueService,
+  opsService,
+  mastersService,
+} from '../../services/api';
 import AdmitToWardPanel from '../../components/doctor/AdmitToWardPanel';
 import VitalsPanel from '../../components/doctor/VitalsPanel';
-
-const OPD_QUEUE_KEY = 'hospital_opd_queue';
-const PRESCRIPTIONS_KEY = 'hospital_prescriptions';
-const AUDIT_LOG_KEY = 'hospital_audit_log';
-const ACTIVE_USER_KEY = 'hospital_active_user';
 
 const SOAP_FIELDS = [
   { key: 'subjective', label: 'Subjective (S)', hint: "Symptoms and history in patient's words", placeholder: 'e.g. 3-day history of elevated morning blood pressure, mild headache...' },
@@ -44,22 +43,22 @@ const ORDER_TABS = [
   { key: 'ALL', label: 'All Orders' },
   { key: 'MEDICINE', label: 'Medicines', icon: Pill },
   { key: 'INJECTION', label: 'Injections', icon: Syringe },
-  { key: 'IV_FLUID', label: 'IV Fluids', icon: Droplets },
   { key: 'TEST', label: 'Tests & Labs', icon: FlaskConical },
 ];
 
 const TYPE_LABEL = {
   MEDICINE: 'Medicine',
   INJECTION: 'Injection',
-  IV_FLUID: 'IV Fluid',
   TEST: 'Test',
 };
 
 const SEARCH_PLACEHOLDER = {
   MEDICINE: 'Search medicines from price list...',
   INJECTION: 'Search injections from price list...',
-  IV_FLUID: 'Search IV fluids (Normal Saline, RL, D5W)...',
 };
+
+// Order types that can be saved as part of a signed consultation
+const CONSULTATION_ORDER_TYPES = ['MEDICINE', 'INJECTION'];
 
 const FREQUENCIES = [
   'Once Daily (OD)',
@@ -71,6 +70,7 @@ const FREQUENCIES = [
 ];
 
 const ROUTES = ['IV', 'IM', 'SC'];
+
 const SEARCH_DEBOUNCE_MS = 300;
 
 const EMPTY_HISTORY = { mrn: null, loading: false, count: 0, latest: null, error: false };
@@ -214,7 +214,7 @@ function toOrderPayload(l) {
     order_type: l.type,
     item_name: l.itemName,
     dose: l.dose || null,
-    route: l.type === 'INJECTION' ? l.route : (l.type === 'IV_FLUID' ? 'IV' : null),
+    route: l.type === 'INJECTION' ? l.route : null,
     frequency: l.frequency || null,
     duration_days: l.durationDays ?? null,
     quantity: Number(l.quantity) || 1,
@@ -223,15 +223,16 @@ function toOrderPayload(l) {
 }
 
 function toPrescriptionPayload(l) {
+  const isInjection = l.type === 'INJECTION';
   return {
     name: l.itemName,
     medication_name: l.itemName,
-    dosage: l.dose || (l.type === 'INJECTION' ? 'As directed' : ''),
-    frequency: l.frequency || (l.type === 'INJECTION' ? 'Single Dose (STAT)' : 'Once Daily (OD)'),
-    instructions: l.instructions || (l.type === 'INJECTION' ? 'As directed' : 'As prescribed'),
-    duration_days: l.durationDays || (l.type === 'INJECTION' ? 1 : 7),
+    dosage: l.dose || (isInjection ? 'As directed' : ''),
+    frequency: l.frequency || (isInjection ? 'Single Dose (STAT)' : 'Once Daily (OD)'),
+    instructions: l.instructions || (isInjection ? 'As directed' : 'As prescribed'),
+    duration_days: l.durationDays || (isInjection ? 1 : 7),
     item_type: l.type,
-    route: l.type === 'INJECTION' ? l.route : (l.type === 'IV_FLUID' ? 'IV' : null),
+    route: isInjection ? l.route : null,
     quantity: l.quantity || 1,
   };
 }
@@ -536,7 +537,7 @@ function PriceSearch({ items, picked, onPick, disabled, placeholder }) {
   );
 }
 
-// Add Order Row (Medicine, Injection, IV Fluid). Saves through onAdd and clears only on success.
+// Add Order Row (Medicine or Injection). Saves through onAdd and clears only on success.
 function AddOrderBar({ type, items, onAdd, disabled }) {
   const [picked, setPicked] = useState(null);
   const [dose, setDose] = useState('');
@@ -548,11 +549,9 @@ function AddOrderBar({ type, items, onAdd, disabled }) {
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
 
-  const showDose = type !== 'IV_FLUID';
-  const showFrequency = type !== 'IV_FLUID';
   const showDuration = type === 'MEDICINE';
   const showRoute = type === 'INJECTION';
-  const showInstructions = type === 'MEDICINE' || type === 'IV_FLUID';
+  const showInstructions = type === 'MEDICINE';
 
   const clearForm = () => {
     setPicked(null);
@@ -588,15 +587,14 @@ function AddOrderBar({ type, items, onAdd, disabled }) {
       setError('Choose a route for this injection: IV, IM or SC.');
       return;
     }
-
     setSaving(true);
     try {
       await onAdd({
         type,
         itemName: picked.itemName,
-        dose: showDose ? dose.trim() : (type === 'IV_FLUID' ? '500 mL' : ''),
-        route: showRoute ? route : (type === 'IV_FLUID' ? 'IV' : ''),
-        frequency: showFrequency ? frequency : (type === 'IV_FLUID' ? 'Continuous' : ''),
+        dose: dose.trim(),
+        route: showRoute ? route : '',
+        frequency,
         durationDays: days,
         quantity: qty,
         instructions: showInstructions ? instructions.trim() : '',
@@ -614,7 +612,7 @@ function AddOrderBar({ type, items, onAdd, disabled }) {
       <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
         <div className="sm:col-span-4">
           <label className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider block mb-1">
-            {type === 'IV_FLUID' ? 'IV Fluid Type' : type === 'INJECTION' ? 'Injection Item' : 'Medicine'}
+            {type === 'INJECTION' ? 'Injection Item' : 'Medicine'}
           </label>
           <PriceSearch
             items={items}
@@ -642,39 +640,35 @@ function AddOrderBar({ type, items, onAdd, disabled }) {
             </select>
           </div>
         )}
-        {showDose && (
-          <div className="sm:col-span-2">
-            <label className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider block mb-1">
-              Dose / Strength
-            </label>
-            <input
-              type="text"
-              value={dose}
-              placeholder="e.g. 1 tab / 500mg"
-              onChange={(e) => setDose(e.target.value)}
-              disabled={disabled || saving}
-              className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-rose-500/20"
-            />
-          </div>
-        )}
-        {showFrequency && (
-          <div className="sm:col-span-2">
-            <label className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider block mb-1">
-              Frequency
-            </label>
-            <select
-              value={frequency}
-              onChange={(e) => setFrequency(e.target.value)}
-              disabled={disabled || saving}
-              className="w-full px-2.5 py-2 rounded-xl border border-slate-200 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-rose-500/20"
-            >
-              <option value="">Select</option>
-              {FREQUENCIES.map((f) => (
-                <option key={f} value={f}>{f}</option>
-              ))}
-            </select>
-          </div>
-        )}
+        <div className="sm:col-span-2">
+          <label className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider block mb-1">
+            Dose / Strength
+          </label>
+          <input
+            type="text"
+            value={dose}
+            placeholder="e.g. 1 tab / 500mg"
+            onChange={(e) => setDose(e.target.value)}
+            disabled={disabled || saving}
+            className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-rose-500/20"
+          />
+        </div>
+        <div className="sm:col-span-2">
+          <label className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider block mb-1">
+            Frequency
+          </label>
+          <select
+            value={frequency}
+            onChange={(e) => setFrequency(e.target.value)}
+            disabled={disabled || saving}
+            className="w-full px-2.5 py-2 rounded-xl border border-slate-200 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-rose-500/20"
+          >
+            <option value="">Select</option>
+            {FREQUENCIES.map((f) => (
+              <option key={f} value={f}>{f}</option>
+            ))}
+          </select>
+        </div>
         {showDuration && (
           <div className="sm:col-span-1">
             <label className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider block mb-1">
@@ -708,12 +702,12 @@ function AddOrderBar({ type, items, onAdd, disabled }) {
         {showInstructions && (
           <div className="sm:col-span-2">
             <label className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider block mb-1">
-              {type === 'IV_FLUID' ? 'Rate / Notes' : 'Instructions'}
+              Instructions
             </label>
             <input
               type="text"
               value={instructions}
-              placeholder={type === 'IV_FLUID' ? 'e.g. 100 mL/hr' : 'e.g. After meals'}
+              placeholder="e.g. After meals"
               onChange={(e) => setInstructions(e.target.value)}
               disabled={disabled || saving}
               className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-rose-500/20"
@@ -739,7 +733,10 @@ function AddOrderBar({ type, items, onAdd, disabled }) {
 
 export default function DoctorConsultationPage() {
   const [currentUser, setCurrentUser] = useState(null);
+  const [identityError, setIdentityError] = useState('');
+
   const [opdQueue, setOpdQueue] = useState([]);
+  const [queueError, setQueueError] = useState('');
   const [selectedId, setSelectedId] = useState(null);
 
   // Patient scoped state
@@ -754,7 +751,7 @@ export default function DoctorConsultationPage() {
   const [ordersBusy, setOrdersBusy] = useState('');
   const [ordersActionError, setOrdersActionError] = useState('');
 
-  // Prices master cache
+  // Price list cache
   const [prices, setPrices] = useState([]);
   const [loadingPrices, setLoadingPrices] = useState(true);
   const [pricesError, setPricesError] = useState('');
@@ -791,6 +788,7 @@ export default function DoctorConsultationPage() {
   });
   const [externalSaving, setExternalSaving] = useState(false);
   const [externalError, setExternalError] = useState('');
+
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [saveError, setSaveError] = useState('');
 
@@ -804,30 +802,27 @@ export default function DoctorConsultationPage() {
     () => opdQueue.find((p) => p.id === selectedId) || null,
     [opdQueue, selectedId]
   );
+
   const selectedMrn = String(selectedPatient?.mrn || selectedPatient?.patient_mrn || '');
   const selectedName = selectedPatient?.patientName || selectedPatient?.patient_name || 'Patient';
   const isCompleted = String(selectedPatient?.status || '').toUpperCase() === 'COMPLETED';
   const selectedIsEmergency = isEmergencyToken(selectedPatient);
 
-  const clinicianId = useMemo(() => {
-    return currentUser?.staffId || currentUser?.staffOrMrnId || 'DOC-482910';
-  }, [currentUser]);
-
-  const displayName = useMemo(() => {
-    return currentUser?.fullName || currentUser?.name || 'Dr. Sarah Jenkins';
-  }, [currentUser]);
+  // Doctor identity comes from the login session (/api/auth/me). No invented fallbacks.
+  const displayName = currentUser?.fullName || '';
+  const clinicianId = currentUser?.staffOrMrnId || currentUser?.staffId || '';
 
   // Orders for the selected token only (ignored if they belong to another token)
   const ordersView = ordersState.tokenId === selectedId ? ordersState : EMPTY_ORDERS;
   const opdOrders = ordersView.rows;
   const ordersLoading = ordersView.loading;
   const ordersError = ordersActionError || ordersView.error;
+
   const testNames = useMemo(
     () => new Set(opdOrders.filter((o) => o.type === 'TEST').map((o) => o.itemName)),
     [opdOrders]
   );
-  const testCount = opdOrders.filter((o) => o.type === 'TEST').length;
-  const medicineCount = opdOrders.length - testCount;
+
   const ordersLocked = isCompleted || isSubmitting || Boolean(ordersBusy);
 
   const flashSuccess = (message) => {
@@ -851,17 +846,23 @@ export default function DoctorConsultationPage() {
     setShowAdmitPanel(false);
   }, []);
 
-  // Read doctor identity
+  // Read doctor identity from the login session
   useEffect(() => {
-    try {
-      const storedUser = localStorage.getItem(ACTIVE_USER_KEY);
-      if (storedUser) setCurrentUser(JSON.parse(storedUser));
-    } catch (e) {
-      console.error('Could not read user', e);
-    }
+    let alive = true;
+    (async () => {
+      try {
+        const res = await apiClient.get('/api/auth/me');
+        if (alive) setCurrentUser(res.data);
+      } catch (err) {
+        if (alive) setIdentityError(getErrorMessage(err));
+      }
+    })();
+    return () => {
+      alive = false;
+    };
   }, []);
 
-  // Load price list once
+  // Load price list once. Inactive items are kept out of the add pickers.
   useEffect(() => {
     let alive = true;
     (async () => {
@@ -879,14 +880,42 @@ export default function DoctorConsultationPage() {
     };
   }, []);
 
-  // Price categorization
+  const activePrices = useMemo(() => prices.filter((p) => p.isActive !== false), [prices]);
+
+  const activeNameSet = useMemo(() => new Set(activePrices.map((p) => p.itemName)), [activePrices]);
+
+  // Price categorization (active items only)
   const itemsByType = useMemo(() => {
-    const m = { MEDICINE: [], INJECTION: [], IV_FLUID: [], TEST: [] };
-    prices.forEach((p) => {
+    const m = { MEDICINE: [], INJECTION: [], TEST: [] };
+    activePrices.forEach((p) => {
       if (m[p.itemType]) m[p.itemType].push(p);
     });
     return m;
-  }, [prices]);
+  }, [activePrices]);
+
+  // A saved row is "off" when its item is no longer active in the price list.
+  // Only shown once the price list has loaded, so rows do not flash during load.
+  const isOffPriceList = (row) => !loadingPrices && !pricesError && !activeNameSet.has(row.itemName);
+
+  // Test grid: active tests, plus any ticked test that has since been switched off
+  const testGridRows = useMemo(() => {
+    const active = itemsByType.TEST.map((t) => ({
+      key: `t-${t.id}`,
+      itemName: t.itemName,
+      unitPrice: t.unitPrice,
+      offList: false,
+    }));
+    const activeTestNames = new Set(active.map((t) => t.itemName));
+    const offTicked = opdOrders
+      .filter((o) => o.type === 'TEST' && !activeTestNames.has(o.itemName))
+      .map((o) => ({
+        key: `o-${o.id}`,
+        itemName: o.itemName,
+        unitPrice: o.total,
+        offList: true,
+      }));
+    return [...active, ...offTicked];
+  }, [itemsByType, opdOrders]);
 
   const tabRows = orderTab === 'ALL' ? opdOrders : opdOrders.filter((r) => r.type === orderTab);
   const tabTotal = tabRows.reduce((sum, r) => sum + (r.removedFromBill ? 0 : r.total), 0);
@@ -895,34 +924,25 @@ export default function DoctorConsultationPage() {
     return type === 'ALL' ? opdOrders.length : opdOrders.filter((r) => r.type === type).length;
   }
 
-  // Load queue
+  // Load queue. No localStorage fallback: on failure the list keeps its last loaded state and says so.
   const loadQueue = useCallback(async () => {
     try {
       const liveQueue = await queueService.getActiveQueue();
       if (Array.isArray(liveQueue)) {
         setOpdQueue(liveQueue);
-        localStorage.setItem(OPD_QUEUE_KEY, JSON.stringify(liveQueue));
+        setQueueError('');
         setBackendOnline(true);
       }
     } catch (apiErr) {
       setBackendOnline(false);
-      try {
-        const stored = JSON.parse(localStorage.getItem(OPD_QUEUE_KEY) || '[]');
-        if (Array.isArray(stored)) setOpdQueue(stored);
-      } catch (e) {
-        console.error('Stored queue unreadable', e);
-      }
+      setQueueError(getErrorMessage(apiErr));
     }
   }, []);
 
   useEffect(() => {
     loadQueue();
     const interval = setInterval(loadQueue, 3500);
-    window.addEventListener('storage', loadQueue);
-    return () => {
-      clearInterval(interval);
-      window.removeEventListener('storage', loadQueue);
-    };
+    return () => clearInterval(interval);
   }, [loadQueue]);
 
   // Keep selection valid
@@ -1083,6 +1103,7 @@ export default function DoctorConsultationPage() {
   const admissionView = admission.mrn === selectedMrn ? admission : { ...EMPTY_ADMISSION, loading: true };
   const admissionHistoryView =
     admissionHistory.mrn === selectedMrn ? admissionHistory : { ...EMPTY_ADMISSION_HISTORY, loading: true };
+
   const hasPriorRecord = historyView.count > 0;
 
   const handleManualRefresh = async () => {
@@ -1122,7 +1143,7 @@ export default function DoctorConsultationPage() {
     flashSuccess(`${selectedName} admitted to ${bedLabel}. Consultation saved and token ${tokenNumber} closed.`);
   };
 
-  // Save one medicine, injection or IV fluid to the token. Throws a readable message on failure.
+  // Save one medicine or injection to the token. Throws a readable message on failure.
   const addOrderLine = async (line) => {
     setOrdersActionError('');
     try {
@@ -1244,14 +1265,16 @@ export default function DoctorConsultationPage() {
     e.preventDefault();
     if (!selectedPatient || isSubmitting || isCompleted || ordersBusy) return;
     setSaveError('');
-
+    if (!displayName) {
+      setSaveError('Your login details are not loaded yet. Refresh the page and try again.');
+      return;
+    }
     if (!primaryPick) {
       setSaveError('Pick a primary diagnosis from the disease master before signing.');
       return;
     }
 
-    const patientName = selectedName;
-    const medicineOrders = opdOrders.filter((o) => o.type !== 'TEST');
+    const consultationOrders = opdOrders.filter((o) => CONSULTATION_ORDER_TYPES.includes(o.type));
     const testList = opdOrders.filter((o) => o.type === 'TEST').map((o) => o.itemName);
 
     const encounterPayload = {
@@ -1269,7 +1292,7 @@ export default function DoctorConsultationPage() {
       symptoms: symptomPicks.map((p) => p.originalName),
       clinical_remarks: clinicalRemarks.trim(),
       recommended_tests: testList,
-      prescriptions: medicineOrders.map(toPrescriptionPayload),
+      prescriptions: consultationOrders.map(toPrescriptionPayload),
     };
 
     setIsSubmitting(true);
@@ -1280,37 +1303,6 @@ export default function DoctorConsultationPage() {
       setIsSubmitting(false);
       if (err?.response?.status === 409) await loadQueue();
       return;
-    }
-
-    // Local audit sync
-    try {
-      const rxEntry = {
-        id: `RX-${Date.now()}`,
-        patientMrn: selectedMrn,
-        patientName,
-        doctorName: displayName,
-        clinicianId,
-        date: new Date().toLocaleDateString(),
-        diagnoses: [primaryPick, secondaryPick].filter(Boolean),
-        symptoms: symptomPicks,
-        notes: soap,
-        medications: opdOrders,
-      };
-      const existingRx = JSON.parse(localStorage.getItem(PRESCRIPTIONS_KEY) || '[]');
-      localStorage.setItem(PRESCRIPTIONS_KEY, JSON.stringify([rxEntry, ...existingRx]));
-      const auditLog = JSON.parse(localStorage.getItem(AUDIT_LOG_KEY) || '[]');
-      const newAudit = {
-        id: `LOG-${Date.now()}`,
-        timestamp: new Date().toISOString(),
-        actorName: displayName,
-        actorId: clinicianId,
-        actorRole: 'doctor',
-        action: 'CONSULTATION_COMPLETED',
-        details: `Concluded consultation for ${patientName} (${selectedMrn}) with ${medicineCount} item(s) and ${testCount} test(s).`,
-      };
-      localStorage.setItem(AUDIT_LOG_KEY, JSON.stringify([newAudit, ...auditLog]));
-    } catch (err) {
-      console.warn('Local storage copy skipped:', err);
     }
 
     await loadQueue();
@@ -1350,7 +1342,7 @@ export default function DoctorConsultationPage() {
             Examine active queue patients, review disease history, and issue digital prescriptions.
           </p>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           <button
             type="button"
             onClick={handleManualRefresh}
@@ -1361,12 +1353,24 @@ export default function DoctorConsultationPage() {
             <RefreshCw className={`w-3.5 h-3.5 text-slate-500 ${isRefreshing ? 'animate-spin' : ''}`} />
             <span>Sync Queue</span>
           </button>
-          <div className="px-3.5 py-1.5 rounded-full bg-slate-100 border border-slate-200 text-slate-700 text-xs font-semibold flex items-center gap-2">
-            <UserCheck className="w-4 h-4 text-rose-600" />
-            <span>
-              {displayName} • <span className="tabular-nums font-bold text-slate-900">{clinicianId}</span>
-            </span>
-          </div>
+          {displayName && (
+            <div className="px-3.5 py-1.5 rounded-full bg-slate-100 border border-slate-200 text-slate-700 text-xs font-semibold flex items-center gap-2">
+              <UserCheck className="w-4 h-4 text-rose-600" />
+              <span>
+                {displayName}
+                {clinicianId && (
+                  <>
+                    {' '}• <span className="tabular-nums font-bold text-slate-900">{clinicianId}</span>
+                  </>
+                )}
+              </span>
+            </div>
+          )}
+          {identityError && (
+            <div className="px-3 py-1.5 rounded-full bg-amber-50 border border-amber-200/80 text-amber-800 text-xs font-semibold">
+              Login details not loaded
+            </div>
+          )}
           <div
             className={`flex items-center gap-2 px-3 py-1.5 rounded-full border text-xs font-semibold ${
               backendOnline
@@ -1375,7 +1379,7 @@ export default function DoctorConsultationPage() {
             }`}
           >
             <span className={`w-2 h-2 rounded-full ${backendOnline ? 'bg-emerald-500 animate-pulse' : 'bg-amber-500'}`} />
-            <span>{backendOnline ? 'API Connected' : 'Local Queue'}</span>
+            <span>{backendOnline ? 'API Connected' : 'API Offline'}</span>
           </div>
         </div>
       </div>
@@ -1389,10 +1393,12 @@ export default function DoctorConsultationPage() {
               <h2 className="text-sm font-bold text-slate-900 uppercase tracking-wide">
                 Today's OPD Queue ({opdQueue.length})
               </h2>
-              <span className="text-xs font-semibold text-rose-700 bg-rose-50 px-2.5 py-1 rounded-full">
-                Chamber 302
-              </span>
             </div>
+            {queueError && (
+              <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-800">
+                The queue could not be refreshed. {queueError}
+              </div>
+            )}
             <div className="relative">
               <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
               <input
@@ -1837,6 +1843,7 @@ export default function DoctorConsultationPage() {
                         type="text"
                         value={displayName}
                         readOnly
+                        placeholder="Loading..."
                         className="w-full px-3 py-1.5 rounded-xl border border-slate-200 text-xs bg-slate-50 text-slate-700"
                       />
                     </div>
@@ -1930,7 +1937,7 @@ export default function DoctorConsultationPage() {
                         <span>3. Orders & Electronic Prescriptions</span>
                       </h3>
                       <p className="text-xs text-slate-500 mt-0.5">
-                        Each item is saved to the visit bill as soon as you add it. Medicines, injections, IV fluids and tests all go to billing.
+                        Each item is saved to the visit bill as soon as you add it. Medicines, injections and tests all go to billing.
                       </p>
                     </div>
                     {pricesError && <span className="text-xs text-rose-700">{pricesError}</span>}
@@ -1977,8 +1984,8 @@ export default function DoctorConsultationPage() {
                     })}
                   </div>
 
-                  {/* Add Order Bar for Medicines, Injections, IV Fluids */}
-                  {orderTab !== 'ALL' && orderTab !== 'TEST' && (
+                  {/* Add Order Bar for Medicines and Injections */}
+                  {(orderTab === 'MEDICINE' || orderTab === 'INJECTION') && (
                     <AddOrderBar
                       key={orderTab}
                       type={orderTab}
@@ -1991,23 +1998,23 @@ export default function DoctorConsultationPage() {
                   {/* Lab Tests Grid */}
                   {orderTab === 'TEST' && (
                     <div className="space-y-3">
-                      {itemsByType.TEST.length === 0 && !loadingPrices && (
+                      {testGridRows.length === 0 && !loadingPrices && (
                         <div className="text-xs text-slate-400">No tests available in price list.</div>
                       )}
                       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
-                        {itemsByType.TEST.map((t) => {
+                        {testGridRows.map((t) => {
                           const on = testNames.has(t.itemName);
                           const rowBusy = ordersBusy === `test:${t.itemName}`;
                           return (
                             <label
-                              key={t.id}
+                              key={t.key}
                               className={`flex items-center justify-between p-3 rounded-2xl border text-xs cursor-pointer transition-all ${
                                 on
                                   ? 'bg-rose-50/70 border-rose-300 ring-1 ring-rose-500/20'
                                   : 'bg-white border-slate-200 hover:border-slate-300'
                               }`}
                             >
-                              <div className="flex items-center gap-2.5">
+                              <div className="flex items-center gap-2.5 min-w-0">
                                 {rowBusy ? (
                                   <Loader2 className="w-3.5 h-3.5 animate-spin text-rose-600" />
                                 ) : (
@@ -2019,9 +2026,14 @@ export default function DoctorConsultationPage() {
                                     className="accent-rose-600 rounded"
                                   />
                                 )}
-                                <span className="font-semibold text-slate-800">{t.itemName}</span>
+                                <span className="font-semibold text-slate-800 truncate">{t.itemName}</span>
+                                {t.offList && (
+                                  <span className="text-[10px] font-bold text-amber-700 whitespace-nowrap">
+                                    Off in price list
+                                  </span>
+                                )}
                               </div>
-                              <span className="text-slate-400 tabular-nums">{rupees(t.unitPrice)}</span>
+                              <span className="text-slate-400 tabular-nums shrink-0">{rupees(t.unitPrice)}</span>
                             </label>
                           );
                         })}
@@ -2051,16 +2063,17 @@ export default function DoctorConsultationPage() {
                                     className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
                                       r.type === 'INJECTION'
                                         ? 'bg-violet-50 text-violet-800 border border-violet-200'
-                                        : r.type === 'IV_FLUID'
-                                          ? 'bg-sky-50 text-sky-800 border border-sky-200'
-                                          : r.type === 'TEST'
-                                            ? 'bg-amber-50 text-amber-800 border border-amber-200'
-                                            : 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                                        : r.type === 'TEST'
+                                          ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                                          : 'bg-emerald-50 text-emerald-800 border border-emerald-200'
                                     }`}
                                   >
                                     {TYPE_LABEL[r.type] || r.type}
                                   </span>
                                   <span className="font-bold text-slate-900 truncate">{r.itemName}</span>
+                                  {isOffPriceList(r) && (
+                                    <span className="text-[10px] font-bold text-amber-700">Off in price list</span>
+                                  )}
                                   {r.removedFromBill && (
                                     <span className="text-[10px] font-bold text-rose-700">Removed from bill by billing</span>
                                   )}
@@ -2112,8 +2125,12 @@ export default function DoctorConsultationPage() {
                 {/* Submit Action Bar */}
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pt-2">
                   <div className="text-xs text-slate-500">
-                    Signing as <span className="font-semibold text-slate-800">{displayName}</span>{' '}
-                    • <span className="tabular-nums font-bold text-slate-900">{clinicianId}</span>
+                    Signing as <span className="font-semibold text-slate-800">{displayName || '—'}</span>
+                    {clinicianId && (
+                      <>
+                        {' '}• <span className="tabular-nums font-bold text-slate-900">{clinicianId}</span>
+                      </>
+                    )}
                     <span className="block text-slate-400 mt-0.5">
                       Consultation, e-prescriptions, and token completion are synced in one step.
                     </span>
