@@ -9,6 +9,7 @@ import apiClient, {
   clinicalMasterService,
   customBillingService,
   admissionAdvanceService,
+  adminUserService,
 } from '../../services/api';
 import {
   Building2,
@@ -276,6 +277,181 @@ function AdmissionAdvanceCard({ triggerToast }) {
         <div className="mt-4 flex items-start gap-2 p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-semibold">
           <AlertCircle className="w-3.5 h-3.5 mt-0.5 shrink-0" />
           <span>{error}</span>
+        </div>
+      )}
+    </div>
+  );
+}
+// Finance tab: OPD fee for each active doctor. Intake reads this fee when it issues a token.
+// A doctor with no fee cannot be booked at intake until one is set. Zero is refused.
+// Changes apply to tokens issued from now on. Existing tokens keep the fee they were issued with.
+function DoctorFeesCard({ triggerToast }) {
+  const [doctors, setDoctors] = useState([]);
+  const [inputs, setInputs] = useState({});
+  const [rowErrors, setRowErrors] = useState({});
+  const [loadError, setLoadError] = useState('');
+  const [isLoading, setIsLoading] = useState(true);
+  const [savingId, setSavingId] = useState(null);
+  const loadDoctors = useCallback(async () => {
+    setIsLoading(true);
+    setLoadError('');
+    try {
+      const data = await adminUserService.getAccounts();
+      const active = (Array.isArray(data) ? data : [])
+        .filter((u) => u.role === 'doctor' && u.isActive)
+        .sort((a, b) => (a.fullName || '').localeCompare(b.fullName || ''));
+      setDoctors(active);
+      const next = {};
+      active.forEach((d) => {
+        next[d.id] = d.opdFee === null || d.opdFee === undefined ? '' : String(d.opdFee);
+      });
+      setInputs(next);
+    } catch (err) {
+      setLoadError(errorText(err, 'Could not load the doctors.'));
+    } finally {
+      setIsLoading(false);
+    }
+  }, []);
+  useEffect(() => {
+    loadDoctors();
+  }, [loadDoctors]);
+  const saveFee = async (doctor) => {
+    const fee = parsePrice(inputs[doctor.id]);
+    if (fee === null || fee <= 0) {
+      setRowErrors((prev) => ({
+        ...prev,
+        [doctor.id]: 'Enter a fee above ₹0, up to 999,999.99. Nothing was changed.',
+      }));
+      return;
+    }
+    const current =
+      doctor.opdFee === null || doctor.opdFee === undefined
+        ? null
+        : Math.round(Number(doctor.opdFee) * 100) / 100;
+    if (fee === current) {
+      setRowErrors((prev) => ({ ...prev, [doctor.id]: '' }));
+      triggerToast('No change to save.', 'info');
+      return;
+    }
+    if (
+      !window.confirm(
+        `Set ${doctor.fullName}'s OPD fee to ${formatINR(fee)}? Tokens issued from now on will use it.`
+      )
+    ) {
+      return;
+    }
+    setSavingId(doctor.id);
+    setRowErrors((prev) => ({ ...prev, [doctor.id]: '' }));
+    try {
+      await adminUserService.setDoctorOpdFee(doctor.id, fee);
+      triggerToast(`${doctor.fullName}'s OPD fee set to ${formatINR(fee)}.`, 'success');
+      await loadDoctors();
+    } catch (err) {
+      const msg = errorText(err, 'Could not save the fee. Nothing was changed.');
+      setRowErrors((prev) => ({ ...prev, [doctor.id]: msg }));
+      triggerToast(msg, 'error');
+    } finally {
+      setSavingId(null);
+    }
+  };
+  return (
+    <div className="bg-white p-6 rounded-3xl border border-slate-200/80 shadow-sm">
+      <div className="mb-4">
+        <h3 className="text-base font-extrabold text-slate-900 flex items-center gap-2">
+          <Stethoscope className="w-4 h-4 text-blue-600" />
+          Doctor OPD Fees
+        </h3>
+        <p className="text-xs text-slate-400 font-medium mt-0.5">
+          The consultation fee for each active doctor. Intake uses this fee when it issues a token.
+          The fee is collected at billing after the consultation.
+        </p>
+        <p className="text-xs text-slate-500 font-semibold mt-1">
+          A doctor with no fee cannot be booked at intake until one is set.
+        </p>
+      </div>
+      {loadError && (
+        <div className="mb-4 flex items-start gap-2 p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-semibold">
+          <AlertCircle className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+          <span>{loadError}</span>
+        </div>
+      )}
+      {isLoading ? (
+        <div className="h-20 flex items-center justify-center text-xs text-slate-400 font-medium">
+          Loading doctors...
+        </div>
+      ) : doctors.length === 0 ? (
+        <div className="h-20 flex items-center justify-center text-xs text-slate-400 font-medium text-center">
+          No active doctors yet. Add a doctor on the Hospital Analytics page first.
+        </div>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs text-slate-700">
+            <thead className="bg-slate-50 text-slate-900 font-bold uppercase text-[10px]">
+              <tr>
+                <th className="p-3 pl-4">Doctor</th>
+                <th className="p-3">Specialty</th>
+                <th className="p-3">Current Fee</th>
+                <th className="p-3">New Fee (₹)</th>
+                <th className="p-3 text-right pr-4">Action</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 font-medium">
+              {doctors.map((d) => (
+                <React.Fragment key={d.id}>
+                  <tr className="hover:bg-slate-50 transition">
+                    <td className="p-3 pl-4">
+                      <div className="font-bold text-slate-900">{d.fullName}</div>
+                      <div className="text-[10px] text-slate-400 font-medium">{d.staffOrMrnId}</div>
+                    </td>
+                    <td className="p-3 text-slate-600">{d.department || '—'}</td>
+                    <td className="p-3 font-bold tabular-nums">
+                      {d.opdFee === null || d.opdFee === undefined ? (
+                        <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-50 text-amber-700 border border-amber-200">
+                          Not set
+                        </span>
+                      ) : (
+                        <span className="text-slate-900">{formatINR(d.opdFee)}</span>
+                      )}
+                    </td>
+                    <td className="p-3">
+                      <input
+                        type="number"
+                        min="0"
+                        max="999999.99"
+                        step="0.01"
+                        value={inputs[d.id] ?? ''}
+                        disabled={savingId !== null}
+                        onChange={(e) =>
+                          setInputs((prev) => ({ ...prev, [d.id]: e.target.value }))
+                        }
+                        placeholder="e.g., 500"
+                        className={`${INPUT_CLASS} tabular-nums w-32`}
+                      />
+                    </td>
+                    <td className="p-3 text-right pr-4">
+                      <button
+                        onClick={() => saveFee(d)}
+                        disabled={savingId !== null}
+                        className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold transition cursor-pointer whitespace-nowrap shadow-sm disabled:opacity-50"
+                      >
+                        {savingId === d.id ? 'Saving...' : 'Save Fee'}
+                      </button>
+                    </td>
+                  </tr>
+                  {rowErrors[d.id] && (
+                    <tr>
+                      <td colSpan={5} className="px-4 pb-3">
+                        <div className="flex items-start gap-2 p-2.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-semibold">
+                          <AlertCircle className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+                          <span>{rowErrors[d.id]}</span>
+                        </div>
+                      </td>
+                    </tr>
+                  )}
+                </React.Fragment>
+              ))}
+            </tbody>
+          </table>
         </div>
       )}
     </div>
@@ -1701,7 +1877,7 @@ export default function AdminMastersPage() {
             Hospital Masters & Bed Inventory
           </h1>
           <p className="text-sm font-medium text-slate-500 mt-1">
-            Payment methods, admission advance, wards and beds, price list, diseases & symptoms, AI keys and custom billing. Changes save straight to the database.
+            Payment methods, admission advance, doctor fees, wards and beds, price list, diseases & symptoms, AI keys and custom billing. Changes save straight to the database.
             <span className="ml-2 font-bold text-slate-700">Admin: {adminName}</span>
           </p>
         </div>
@@ -1787,6 +1963,8 @@ export default function AdminMastersPage() {
         <div className="space-y-6 animate-in fade-in duration-200">
           {/* Admission advance */}
           <AdmissionAdvanceCard triggerToast={triggerToast} />
+          {/* Doctor OPD fees */}
+          <DoctorFeesCard triggerToast={triggerToast} />
           {/* Net receipts chart */}
           <div className="bg-white p-6 rounded-3xl border border-slate-200/80 shadow-sm">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">

@@ -1,18 +1,23 @@
 import axios from 'axios';
 
 
+
 // lazy loading
 // env live url
 // cors add --> (frontend to backend connectivity checking dude) verification
 
 
+
 const API_BASE_URL = 'http://localhost:8000';
+
 
 
 // ---------- Session storage (single source of truth) ----------
 
 
+
 export const VALID_ROLES = ['patient', 'receptionist', 'doctor', 'admin'];
+
 
 
 // Every key that holds the login session. Written together, read together, cleared together.
@@ -27,6 +32,7 @@ export const SESSION_KEYS = [
 ];
 
 
+
 const parseJSON = (raw) => {
   try {
     return raw ? JSON.parse(raw) : null;
@@ -36,15 +42,18 @@ const parseJSON = (raw) => {
 };
 
 
+
 export function readStoredSession() {
   const token =
     localStorage.getItem('nobicare_token') || localStorage.getItem('hospital_access_token');
   const role = (localStorage.getItem('nobicare_role') || '').trim().toLowerCase();
 
 
+
   if (!token || !VALID_ROLES.includes(role)) {
     return { token: null, role: null, user: null };
   }
+
 
 
   const user =
@@ -53,14 +62,17 @@ export function readStoredSession() {
     {};
 
 
+
   return { token, role, user };
 }
+
 
 
 export function writeStoredSession({ token, role, user }) {
   const cleanRole = (role || '').trim().toLowerCase();
   const safeUser = user || {};
   const mrn = safeUser.mrn || safeUser.MRN;
+
 
 
   // Role and user first, token last. Another tab never sees a new token with an old role.
@@ -70,6 +82,7 @@ export function writeStoredSession({ token, role, user }) {
   localStorage.setItem('hospital_active_user', JSON.stringify(safeUser));
 
 
+
   if (cleanRole === 'patient' && mrn) {
     localStorage.setItem('hospital_active_patient_mrn', mrn);
   } else {
@@ -77,9 +90,11 @@ export function writeStoredSession({ token, role, user }) {
   }
 
 
+
   localStorage.setItem('nobicare_token', token);
   localStorage.setItem('hospital_access_token', token);
 }
+
 
 
 export function clearStoredSession() {
@@ -87,13 +102,16 @@ export function clearStoredSession() {
 }
 
 
+
 // ---------- Automatic stale-session reset (loop-guarded) ----------
+
 
 
 const RESET_KEY = 'nobicare_auto_reset';   // per tab (sessionStorage)
 const RESET_LIMIT = 2;                     // max automatic resets...
 const RESET_WINDOW_MS = 60 * 1000;         // ...within this window
 let resetInFlight = false;
+
 
 
 function allowAutoReset() {
@@ -109,7 +127,9 @@ function allowAutoReset() {
   }
 
 
+
   if (state.count >= RESET_LIMIT) return false;
+
 
 
   state.count += 1;
@@ -118,9 +138,11 @@ function allowAutoReset() {
 }
 
 
+
 function resetStaleSession(reason) {
   if (resetInFlight) return;
   if (window.location.pathname === '/login') return;
+
 
 
   if (!allowAutoReset()) {
@@ -131,6 +153,7 @@ function resetStaleSession(reason) {
   }
 
 
+
   resetInFlight = true;
   console.warn(`Signing out stale session. Reason: ${reason}`);
   clearStoredSession();
@@ -138,7 +161,9 @@ function resetStaleSession(reason) {
 }
 
 
+
 // ---------- Axios client ----------
+
 
 
 const apiClient = axios.create({
@@ -150,12 +175,14 @@ const apiClient = axios.create({
 });
 
 
+
 // Automatic Bearer Token Interceptor
 apiClient.interceptors.request.use(
   (config) => {
     const token =
       localStorage.getItem('nobicare_token') ||
       localStorage.getItem('hospital_access_token');
+
 
 
     // Send valid JWT token to FastAPI
@@ -168,6 +195,7 @@ apiClient.interceptors.request.use(
 );
 
 
+
 // Response Interceptor: resets a stale session, then lets the page show its own error
 apiClient.interceptors.response.use(
   (response) => response,
@@ -178,11 +206,15 @@ apiClient.interceptors.response.use(
     const isLoginCall = url.includes('/api/auth/login');
 
 
+
     if (!isLoginCall && status === 401) {
       resetStaleSession('token rejected (401)');
     } else if (!isLoginCall && status === 403 && /only doctors/i.test(detail)) {
       resetStaleSession('role mismatch (403)');
+    } else if (!isLoginCall && status === 403 && /account is inactive/i.test(detail)) {
+      resetStaleSession('account suspended (403)');
     }
+
 
 
     return Promise.reject(error);
@@ -190,11 +222,13 @@ apiClient.interceptors.response.use(
 );
 
 
+
 // 1. Authentication Services
 export const authService = {
   login: async (arg1, arg2) => {
     let username = '';
     let password = '';
+
 
 
     if (typeof arg1 === 'object' && arg1 !== null) {
@@ -206,15 +240,18 @@ export const authService = {
     }
 
 
+
     const payload = {
       username: (username || '').trim(),
       password: (password || '').trim(),
     };
 
 
+
     const response = await apiClient.post('/api/auth/login', payload);
     const data = response.data;
     const token = data.accessToken || data.access_token || data.token;
+
 
 
     if (token) {
@@ -224,6 +261,7 @@ export const authService = {
         user: data.user,
       });
     }
+
 
 
     return data;
@@ -244,6 +282,7 @@ export const authService = {
     clearStoredSession();
   },
 };
+
 
 
 // 2. Queue & OPD Token Services
@@ -317,6 +356,7 @@ export const queueService = {
 };
 
 
+
 // 3. Clinical, Vitals & Prescription Services
 export const clinicalService = {
   getPatientEncounters: async (mrn) => {
@@ -383,6 +423,7 @@ export const clinicalService = {
 };
 
 
+
 // 4. AI & Diagnostics Services
 export const aiService = {
   predictDifferential: async (symptomsPayload) => {
@@ -432,6 +473,7 @@ export const aiService = {
     return response.data;
   },
 };
+
 
 
 // 5. Operations & Resource Services
@@ -486,6 +528,7 @@ export const opsService = {
   },
 
 
+
   // Admissions (doctor only for writes and orders)
   // One-step admit: admission + consultation + deposit + orders + tests + token close
   admitPatient: async (admitData) => {
@@ -528,6 +571,7 @@ export const opsService = {
   },
 
 
+
   // OPD orders suggested by the doctor during consultation.
   // They are charged on the OPD visit bill (or on the admission bill if the token is admitted).
   getOpdTokenOrders: async (tokenId) => {
@@ -548,6 +592,7 @@ export const opsService = {
 };
 
 
+
 // 6. Symptom Checker Masters (pick-only lists for diagnoses and symptoms)
 export const mastersService = {
   getDiseases: async (q = '') => {
@@ -563,6 +608,7 @@ export const mastersService = {
     return response.data;
   },
 };
+
 
 
 // 7. Admin Payment Masters (payment methods and types, read and saved in the database)
@@ -601,6 +647,7 @@ export const paymentMasterService = {
     return response.data;
   },
 };
+
 
 
 // 8. Admin Ward & Bed Masters (live wards and beds, saved in the database)
@@ -643,6 +690,7 @@ export const wardMasterService = {
 };
 
 
+
 // 9. Admin Price List Masters (medicines, injections, IV fluids and tests)
 // Nothing is deleted. Turn items off with isActive: false.
 // TEST rows: only the price and on/off can change. Names and units are fixed.
@@ -664,6 +712,7 @@ export const priceMasterService = {
     return response.data;
   },
 };
+
 
 
 // 10. Admin Diseases & Symptoms Masters (includes inactive rows)
@@ -707,6 +756,7 @@ export const clinicalMasterService = {
     return response.data;
   },
 };
+
 
 
 // 11. Custom Billing (admin manages the list; receptionist adds lines to bills)
@@ -769,6 +819,7 @@ export const customBillingService = {
 };
 
 
+
 // 12. Admission Advance (admin sets one fixed amount; zero turns it off)
 // Applies to admissions made after the change.
 export const admissionAdvanceService = {
@@ -781,6 +832,67 @@ export const admissionAdvanceService = {
     return response.data;
   },
 };
+
+
+
+// 13. Staff & Patient Accounts (admin lists accounts, adds staff, edits details, sets temporary passwords,
+// sets doctor OPD fees, activates or suspends any account)
+// Patients are created only at reception intake, never here.
+// The server makes the password hash and the staff ID.
+export const adminUserService = {
+  // Admin: admin, doctor, receptionist and patient accounts
+  getAccounts: async () => {
+    const response = await apiClient.get('/api/ops/staff-users');
+    return response.data;
+  },
+  // Admin: body { fullName, email, password, role, specialty?, chamber? }
+  // role is admin, doctor or receptionist only
+  createStaffAccount: async (accountData) => {
+    const response = await apiClient.post('/api/ops/staff-users', accountData);
+    return response.data;
+  },
+  // Admin: body { isActive: true | false }
+  setAccountStatus: async (userId, isActive) => {
+    const response = await apiClient.patch(
+      `/api/ops/staff-users/${userId}/status`,
+      { isActive }
+    );
+    return response.data;
+  },
+  // Admin: set a doctor's OPD fee. Must be above 0 and at most 999999.99.
+  // Body: { opdFee }
+  setDoctorOpdFee: async (userId, opdFee) => {
+    const response = await apiClient.patch(
+      `/api/ops/staff-users/${userId}/opd-fee`,
+      { opdFee }
+    );
+    return response.data;
+  },
+  // Admin: edit account details. Body fields (all optional, camelCase):
+  // fullName, email, username, phone, role, specialty, chamber,
+  // gender, dob, emergencyContact, address, attendantName, attendantRelation, attendantPhone
+  // Staff: email is required. Patients: email may be blank, phone is required.
+  // Patients cannot change role. Your own account cannot change role.
+  // Changing a doctor to another role clears specialty, chamber and OPD fee.
+  updateAccountDetails: async (userId, detailsData) => {
+    const response = await apiClient.patch(
+      `/api/ops/staff-users/${userId}/details`,
+      detailsData
+    );
+    return response.data;
+  },
+  // Admin: set a temporary password for any account. Minimum 8 characters.
+  // Only the hash is saved. The user must change it at next login (enforced in a later round).
+  // Body: { temporaryPassword }
+  setAccountTemporaryPassword: async (userId, temporaryPassword) => {
+    const response = await apiClient.patch(
+      `/api/ops/staff-users/${userId}/temporary-password`,
+      { temporaryPassword }
+    );
+    return response.data;
+  },
+};
+
 
 
 export default apiClient;

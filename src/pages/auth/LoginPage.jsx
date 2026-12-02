@@ -19,14 +19,15 @@ import {
 } from "lucide-react";
 
 
+
 // Where each role lands after a successful login
 const ROLE_HOME = {
   patient: "/patient-overview",
   doctor: "/doctor-triage",
   receptionist: "/receptionist-desk",
-  admin: "/admin-masters",
-  super_admin: "/super-admin-governance"
+  admin: "/admin-masters"
 };
+
 
 
 // Every key this app uses to remember a session.
@@ -42,9 +43,11 @@ const SESSION_KEYS = [
 ];
 
 
+
 const clearStoredSession = () => {
   SESSION_KEYS.forEach((key) => localStorage.removeItem(key));
 };
+
 
 
 const getLoginErrorMessage = (err) => {
@@ -56,16 +59,20 @@ const getLoginErrorMessage = (err) => {
     return err?.message || "Login failed. Please try again.";
   }
 
+
   // HTTP errors from the backend
   const status = err.response.status;
   if (status === 401) return "Invalid username or password.";
   if (status === 422) return "Enter a valid username and password.";
 
+
   const detail = err.response.data?.detail;
   if (typeof detail === "string") return detail;
 
+
   return "Login failed. Please try again.";
 };
+
 
 
 export default function LoginPage() {
@@ -76,12 +83,12 @@ export default function LoginPage() {
   const [error, setError] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
   const [isLoading, setIsLoading] = useState(false);
-  const [showRoleModal, setShowRoleModal] = useState(false);
-  const [pendingAdminSession, setPendingAdminSession] = useState(null);
+
 
 
   const { login } = useAuth();
   const navigate = useNavigate();
+
 
 
   // Audit logging helper
@@ -104,6 +111,7 @@ export default function LoginPage() {
   };
 
 
+
   // Only called after the backend has accepted the password
   const saveSession = (role, token, user) => {
     localStorage.setItem("nobicare_token", token);
@@ -116,44 +124,43 @@ export default function LoginPage() {
   };
 
 
+
   const handleLogin = async (e) => {
     e.preventDefault();
     setError(false);
     setErrorMessage("");
     setIsLoading(true);
 
+
     const u = username.trim().toLowerCase();
     const p = password.trim();
 
+
     // Start from a clean slate. Anything stored before belongs to someone else.
     clearStoredSession();
+
 
     try {
       // api.js posts to /api/auth/login and returns the response body
       const data = await authService.login({ username: u, password: p });
 
+
       const token = data?.accessToken || data?.access_token || data?.token;
       const role = data?.role || data?.user?.role;
+
 
       if (!token || !role) {
         throw new Error("The server did not return a valid session.");
       }
       if (!ROLE_HOME[role]) {
-        throw new Error(`Unknown account role: ${role}`);
+        throw new Error("This account cannot sign in here.");
       }
+
 
       const user = { ...(data.user || {}), role };
       saveSession(role, token, user);
       logAuthEvent(role, user.fullName || user.username || u);
 
-      if (role === "admin") {
-        // Admin chooses a workspace in the modal. Keep the session until they choose.
-        setPendingAdminSession({ token, user });
-        login(role, token, user);
-        setIsLoading(false);
-        setShowRoleModal(true);
-        return;
-      }
 
       login(role, token, user);
       setIsLoading(false);
@@ -167,24 +174,6 @@ export default function LoginPage() {
     }
   };
 
-
-  const closeRoleModal = () => {
-    // Closing the picker without choosing means no workspace is active
-    clearStoredSession();
-    setPendingAdminSession(null);
-    setShowRoleModal(false);
-  };
-
-
-  const handleAdminChoice = (selectedRole) => {
-    if (!pendingAdminSession) return;
-    const { token, user } = pendingAdminSession;
-
-    login(selectedRole, token, user);
-    logAuthEvent(selectedRole, `${user.fullName || user.username} -> ${selectedRole.toUpperCase()}`);
-    setShowRoleModal(false);
-    navigate(ROLE_HOME[selectedRole] || "/admin-masters");
-  };
 
 
   const handleQuickPreset = (roleKey) => {
@@ -208,20 +197,18 @@ export default function LoginPage() {
         setUsername("admin");
         setPassword("admin123");
         break;
-      case "super_admin":
-        setUsername("superadmin");
-        setPassword("super123");
-        break;
       default:
         break;
     }
   };
 
 
+
   return (
     <div className="min-h-screen flex flex-col justify-between relative overflow-x-hidden text-slate-900 selection:bg-rose-600 selection:text-white bg-[#FAFAF8] font-['Plus_Jakarta_Sans',sans-serif]">
       {/* 3D Liquid Silk Ribbon Engine */}
       <SilkRibbonCanvas />
+
 
 
       {/* Top Header */}
@@ -240,11 +227,13 @@ export default function LoginPage() {
         </div>
 
 
+
         <div className="flex items-center gap-2 text-xs sm:text-sm text-slate-600 font-medium bg-white/80 backdrop-blur-md px-3.5 py-1.5 rounded-full border border-slate-200/80 shadow-xs">
           <ShieldCheck className="w-4 h-4 text-emerald-600" />
           <span>PostgreSQL & Keras ML Connected</span>
         </div>
       </header>
+
 
 
       {/* Main Section */}
@@ -257,6 +246,7 @@ export default function LoginPage() {
           </div>
 
 
+
           <h1 className="text-4xl sm:text-5xl font-black text-slate-950 leading-[1.12] tracking-tight">
             Human care. <br />
             <span className="bg-gradient-to-r from-red-600 to-rose-600 bg-clip-text text-transparent">
@@ -265,9 +255,11 @@ export default function LoginPage() {
           </h1>
 
 
+
           <p className="text-slate-600 text-sm leading-relaxed max-w-sm font-medium">
             Centralized hospital intelligence synchronizing Front Desk Intake, Emergency ESI Triage, Inpatient Bed Tariffs, and General Ledgers.
           </p>
+
 
 
           {/* 3 Feature Badges */}
@@ -280,12 +272,14 @@ export default function LoginPage() {
             </div>
 
 
+
             <div className="p-3 bg-white/95 backdrop-blur-sm rounded-2xl border border-slate-200/80 shadow-xs flex flex-col items-center text-center w-24">
               <div className="w-10 h-10 rounded-xl bg-blue-50 flex items-center justify-center text-blue-600 mb-2 font-bold">
                 <BedDouble className="w-5 h-5" />
               </div>
               <span className="text-[11px] font-bold text-slate-800 leading-tight">Live Bed Matrix</span>
             </div>
+
 
 
             <div className="p-3 bg-white/95 backdrop-blur-sm rounded-2xl border border-slate-200/80 shadow-xs flex flex-col items-center text-center w-24">
@@ -298,6 +292,7 @@ export default function LoginPage() {
         </div>
 
 
+
         {/* Center Login Card */}
         <div className="lg:col-span-4 flex justify-center">
           <div className="w-full max-w-[400px] bg-white p-7 sm:p-9 rounded-[32px] relative border border-slate-200/80 shadow-xl shadow-slate-200/50">
@@ -307,6 +302,7 @@ export default function LoginPage() {
                 Enter your verified staff or patient credentials
               </p>
             </div>
+
 
 
             {/* Error Notice */}
@@ -321,6 +317,7 @@ export default function LoginPage() {
                 </div>
               </div>
             )}
+
 
 
             <form onSubmit={handleLogin} className="space-y-4">
@@ -342,6 +339,7 @@ export default function LoginPage() {
                   />
                 </div>
               </div>
+
 
 
               <div>
@@ -371,6 +369,7 @@ export default function LoginPage() {
               </div>
 
 
+
               <div className="flex items-center justify-between text-xs pt-1">
                 <label className="flex items-center space-x-2 text-slate-600 cursor-pointer select-none">
                   <input
@@ -383,6 +382,7 @@ export default function LoginPage() {
                 </label>
                 <span className="text-slate-400 font-medium text-[11px]">HMS 2.0 Auth</span>
               </div>
+
 
 
               <button
@@ -405,6 +405,7 @@ export default function LoginPage() {
             </form>
 
 
+
             {/* Quick Demo Role Pre-fills */}
             <div className="relative my-5">
               <div className="absolute inset-0 flex items-center">
@@ -414,6 +415,7 @@ export default function LoginPage() {
                 <span className="px-3 bg-white text-slate-400">1-Click Role Presets</span>
               </div>
             </div>
+
 
 
             <div className="grid grid-cols-3 gap-1.5">
@@ -426,6 +428,7 @@ export default function LoginPage() {
               </button>
 
 
+
               <button
                 type="button"
                 onClick={() => handleQuickPreset("doctor")}
@@ -433,6 +436,7 @@ export default function LoginPage() {
               >
                 Doctor
               </button>
+
 
 
               <button
@@ -445,24 +449,17 @@ export default function LoginPage() {
             </div>
 
 
-            <div className="grid grid-cols-2 gap-1.5 mt-1.5">
+
+            <div className="mt-1.5">
               <button
                 type="button"
                 onClick={() => handleQuickPreset("admin")}
-                className="py-2 px-2 rounded-xl border border-slate-200 bg-slate-50 hover:bg-blue-50 hover:border-blue-200 hover:text-blue-700 flex items-center justify-center text-xs font-bold text-slate-700 transition cursor-pointer"
+                className="w-full py-2 px-2 rounded-xl border border-slate-200 bg-slate-50 hover:bg-blue-50 hover:border-blue-200 hover:text-blue-700 flex items-center justify-center text-xs font-bold text-slate-700 transition cursor-pointer"
               >
                 Hospital Admin
               </button>
-
-
-              <button
-                type="button"
-                onClick={() => handleQuickPreset("super_admin")}
-                className="py-2 px-2 rounded-xl border border-slate-200 bg-slate-50 hover:bg-amber-50 hover:border-amber-200 hover:text-amber-700 flex items-center justify-center text-xs font-bold text-slate-700 transition cursor-pointer"
-              >
-                Super Admin
-              </button>
             </div>
+
 
 
             {/* Compliance Footnote */}
@@ -474,6 +471,7 @@ export default function LoginPage() {
             </div>
           </div>
         </div>
+
 
 
         {/* Right Side Micro-Copy */}
@@ -489,6 +487,7 @@ export default function LoginPage() {
       </main>
 
 
+
       {/* Footer */}
       <footer className="relative z-10 w-full border-t border-slate-200/80 bg-white/90 backdrop-blur-md px-6 sm:px-10 lg:px-14 py-4 flex flex-wrap justify-between items-center gap-4 text-xs text-slate-400">
         <div className="flex items-center flex-wrap gap-x-6 gap-y-2">
@@ -501,105 +500,6 @@ export default function LoginPage() {
           <span className="font-bold text-slate-700">AES-256 Hospital Encryption</span>
         </div>
       </footer>
-
-
-      {/* Admin Workspace Selector Modal */}
-      {showRoleModal && (
-        <div
-          onClick={(e) => {
-            if (e.target === e.currentTarget) closeRoleModal();
-          }}
-          className="fixed inset-0 bg-[#0c1a30]/60 backdrop-blur-md z-50 flex items-center justify-center p-4 animate-in fade-in duration-200"
-        >
-          <div className="bg-white rounded-[32px] p-7 sm:p-9 w-full max-w-[480px] border border-slate-200/80 relative shadow-2xl">
-            <button
-              onClick={closeRoleModal}
-              className="absolute top-6 right-6 w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-400 hover:text-slate-600 transition"
-            >
-              ✕
-            </button>
-
-
-            <div className="text-center mb-6">
-              <span className="text-[10px] font-extrabold uppercase tracking-widest text-rose-600">
-                Authorized Executive Session
-              </span>
-              <h3 className="text-2xl font-black text-slate-900 tracking-tight mt-0.5">
-                Select Operating Workspace
-              </h3>
-              <p className="text-xs text-slate-500 font-medium mt-1">
-                Admin master session active. Select target departmental command:
-              </p>
-            </div>
-
-
-            <div className="space-y-2.5">
-              <button
-                onClick={() => handleAdminChoice("receptionist")}
-                className="w-full p-3.5 rounded-2xl border border-slate-200 bg-slate-50 hover:bg-indigo-50 hover:border-indigo-300 text-left transition flex items-center justify-between group cursor-pointer"
-              >
-                <div>
-                  <div className="text-xs font-bold text-slate-900 group-hover:text-indigo-700">
-                    Front Desk &amp; Reception Desk
-                  </div>
-                  <div className="text-[11px] text-slate-500">
-                    Patient Intake, OPD Tokens, MRN Generation &amp; ER Triage Route
-                  </div>
-                </div>
-                <span className="text-xs font-bold text-indigo-600">→</span>
-              </button>
-
-
-              <button
-                onClick={() => handleAdminChoice("doctor")}
-                className="w-full p-3.5 rounded-2xl border border-slate-200 bg-slate-50 hover:bg-emerald-50 hover:border-emerald-300 text-left transition flex items-center justify-between group cursor-pointer"
-              >
-                <div>
-                  <div className="text-xs font-bold text-slate-900 group-hover:text-emerald-700">
-                    Doctor &amp; ER Clinical Command
-                  </div>
-                  <div className="text-[11px] text-slate-500">
-                    Triage Queue, Inpatient Wards, E-Rx &amp; Caseload Rounds
-                  </div>
-                </div>
-                <span className="text-xs font-bold text-emerald-600">→</span>
-              </button>
-
-
-              <button
-                onClick={() => handleAdminChoice("admin")}
-                className="w-full p-3.5 rounded-2xl border border-slate-200 bg-slate-50 hover:bg-blue-50 hover:border-blue-300 text-left transition flex items-center justify-between group cursor-pointer"
-              >
-                <div>
-                  <div className="text-xs font-bold text-slate-900 group-hover:text-blue-700">
-                    Hospital Operations &amp; Dual Ledger
-                  </div>
-                  <div className="text-[11px] text-slate-500">
-                    Ward Masters, Bed Allocation, Tariffs &amp; General Ledger
-                  </div>
-                </div>
-                <span className="text-xs font-bold text-blue-600">→</span>
-              </button>
-
-
-              <button
-                onClick={() => handleAdminChoice("super_admin")}
-                className="w-full p-3.5 rounded-2xl border border-slate-200 bg-slate-50 hover:bg-amber-50 hover:border-amber-300 text-left transition flex items-center justify-between group cursor-pointer"
-              >
-                <div>
-                  <div className="text-xs font-bold text-slate-900 group-hover:text-amber-700">
-                    Super Admin Institutional Governance
-                  </div>
-                  <div className="text-[11px] text-slate-500">
-                    Staff RBAC, Doctor Licensing &amp; System Cryptographic Audit
-                  </div>
-                </div>
-                <span className="text-xs font-bold text-amber-600">→</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }
