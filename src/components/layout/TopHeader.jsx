@@ -4,6 +4,7 @@ import { useAuth } from '../../context/AuthContext';
 import { ChevronRight, LogOut, User } from 'lucide-react';
 
 
+
 // Route metadata for page titles and breadcrumbs
 const ROUTE_METADATA = {
   '/patient-overview': {
@@ -73,10 +74,12 @@ const ROUTE_METADATA = {
 };
 
 
+
 export default function TopHeader({ title: customTitle, breadcrumbs: customBreadcrumbs }) {
   const { user, activeRoleView, logout } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
+
 
 
   // Identity comes only from the live session (auth context / login payload).
@@ -92,8 +95,10 @@ export default function TopHeader({ title: customTitle, breadcrumbs: customBread
       '—';
     const avatar = user?.avatar || null;
 
+
     return { name, role, badge, avatar };
   }, [user, activeRoleView]);
+
 
 
   // Compute dynamic title and breadcrumbs
@@ -105,11 +110,13 @@ export default function TopHeader({ title: customTitle, breadcrumbs: customBread
   }, [location.pathname]);
 
 
+
   const activeTitle = customTitle || routeMeta.title;
   const activeBreadcrumbs =
     customBreadcrumbs && customBreadcrumbs.length > 0
       ? customBreadcrumbs
       : routeMeta.breadcrumbs;
+
 
 
   const handleSignOut = () => {
@@ -122,6 +129,7 @@ export default function TopHeader({ title: customTitle, breadcrumbs: customBread
     }
     navigate('/login', { replace: true });
   };
+
 
 
   // Role badge styling
@@ -167,6 +175,7 @@ export default function TopHeader({ title: customTitle, breadcrumbs: customBread
   }, [profile.role]);
 
 
+
   // Initials for avatar fallback
   const initials = (profile.name || 'User')
     .split(' ')
@@ -174,6 +183,7 @@ export default function TopHeader({ title: customTitle, breadcrumbs: customBread
     .slice(0, 2)
     .map((n) => n[0].toUpperCase())
     .join('');
+
 
 
   return (
@@ -196,17 +206,9 @@ export default function TopHeader({ title: customTitle, breadcrumbs: customBread
       </div>
 
 
-      {/* Right: Live Status, User Badge & Actions */}
+
+      {/* Right: User Badge & Actions */}
       <div className="flex items-center gap-4">
-        {/* Live Facility Health Indicator */}
-        <div className="hidden lg:flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-slate-50 border border-slate-200 text-slate-700 text-xs font-bold">
-          <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-          <span>Node Active</span>
-          <span className="text-slate-300">|</span>
-          <span className="text-[11px] tabular-nums font-semibold text-slate-500">256-Bit SSL</span>
-        </div>
-
-
         {/* User Profile Info Badge */}
         <Link
           to="/profile-settings"
@@ -226,6 +228,7 @@ export default function TopHeader({ title: customTitle, breadcrumbs: customBread
           )}
 
 
+
           <div className="hidden sm:block text-left">
             <p className="text-xs font-black text-slate-900 leading-tight group-hover:text-rose-600 transition">
               {profile.name}
@@ -243,7 +246,9 @@ export default function TopHeader({ title: customTitle, breadcrumbs: customBread
         </Link>
 
 
+
         <div className="h-8 w-[1px] bg-slate-200" />
+
 
 
         {/* Sign Out Button */}

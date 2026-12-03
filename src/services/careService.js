@@ -1,6 +1,7 @@
 import apiClient from './api';
 
 
+
 // Reads the backend's "detail" message so the toast shows the real reason.
 export const errorMessage = (err, fallback) => {
   const detail = err?.response?.data?.detail;
@@ -8,6 +9,7 @@ export const errorMessage = (err, fallback) => {
   if (Array.isArray(detail) && detail[0]?.msg) return detail[0].msg;
   return fallback;
 };
+
 
 
 export const careService = {
@@ -41,7 +43,12 @@ export const careService = {
     });
     return response.data;
   },
+  deleteThread: async (threadId) => {
+    const response = await apiClient.delete(`/api/care/threads/${threadId}`);
+    return response.data;
+  },
 };
+
 
 
 export default careService;

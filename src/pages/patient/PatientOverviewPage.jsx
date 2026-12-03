@@ -41,6 +41,7 @@ import {
 } from 'lucide-react';
 
 
+
 ChartJS.register(
   CategoryScale,
   LinearScale,
@@ -53,14 +54,32 @@ ChartJS.register(
 );
 
 
+
 // Tokens that still need attention. COMPLETED and CANCELLED are never shown.
 const ACTIVE_TOKEN_STATUSES = ['WAITING', 'IN_CONSULTATION', 'DISPATCHED_TO_ER', 'EMERGENCY'];
+
 
 const normalizeStatus = (value) =>
   String(value || '').trim().toUpperCase().replace(/\s+/g, '_');
 
+
 const formatRupees = (value) =>
   `₹${Number(value || 0).toLocaleString('en-IN', { maximumFractionDigits: 0 })}`;
+
+
+
+// Converts a prescription from the backend into the shape this card uses.
+// Accepts both the backend names (medication_name, frequency, prescribed_by, taken_today)
+// and the card names, so a new row or a toggle response maps the same way.
+const toMedicineRow = (rx) => ({
+  id: rx.id,
+  name: rx.name ?? rx.medication_name ?? 'Medicine',
+  schedule: rx.schedule ?? rx.frequency ?? '',
+  meal: rx.meal ?? '',
+  prescribedBy: rx.prescribedBy ?? rx.prescribed_by ?? '',
+  taken: Boolean(rx.taken ?? rx.taken_today)
+});
+
 
 
 export default function PatientOverviewPage() {
@@ -70,7 +89,9 @@ export default function PatientOverviewPage() {
   const navigate = useNavigate();
 
 
+
   const [isSyncing, setIsSyncing] = useState(false);
+
 
 
   // Patient profile from the auth state. No demo fallback for MRN or name.
@@ -80,6 +101,7 @@ export default function PatientOverviewPage() {
   const firstName = fullName.split(' ')[0] || fullName;
 
 
+
   // Real Database States
   const [admissionInfo, setAdmissionInfo] = useState(null);
   const [triageStatus, setTriageStatus] = useState(null);
@@ -87,6 +109,7 @@ export default function PatientOverviewPage() {
   const [latestEncounter, setLatestEncounter] = useState(null);
   const [medications, setMedications] = useState([]);
   const [vitalsHistory, setVitalsHistory] = useState([]);
+
 
   const [vitals, setVitals] = useState({
     systolic: 120,
@@ -98,6 +121,7 @@ export default function PatientOverviewPage() {
   });
 
 
+
   // Modal States
   const [isLogVitalsModalOpen, setIsLogVitalsModalOpen] = useState(false);
   const [inputSystolic, setInputSystolic] = useState('120');
@@ -107,11 +131,13 @@ export default function PatientOverviewPage() {
   const [inputBloodSugar, setInputBloodSugar] = useState('98');
 
 
+
   const [isAddMedModalOpen, setIsAddMedModalOpen] = useState(false);
   const [newMedName, setNewMedName] = useState('');
   const [newMedDosage, setNewMedDosage] = useState('1 Tablet');
   const [newMedTiming, setNewMedTiming] = useState('Daily');
   const [newMedMeal, setNewMedMeal] = useState('After Food');
+
 
 
   // Active token only. The server returns only this patient's rows for patient
@@ -122,9 +148,11 @@ export default function PatientOverviewPage() {
       return;
     }
 
+
     try {
       const rows = await queueService.getActiveQueue();
       const list = Array.isArray(rows) ? rows : [];
+
 
       const mine = list.filter(
         (item) =>
@@ -132,7 +160,9 @@ export default function PatientOverviewPage() {
           ACTIVE_TOKEN_STATUSES.includes(normalizeStatus(item.status))
       );
 
+
       const latestItem = mine[mine.length - 1];
+
 
       if (latestItem && (latestItem.tokenNumber || latestItem.token)) {
         setOpdToken({
@@ -155,10 +185,12 @@ export default function PatientOverviewPage() {
   }, [mrn]);
 
 
+
   // Load the rest of the patient record from PostgreSQL via FastAPI
   const syncWithBackend = useCallback(async () => {
     if (!mrn) return;
     setIsSyncing(true);
+
 
 
     try {
@@ -170,6 +202,7 @@ export default function PatientOverviewPage() {
       ]);
 
 
+
       // 1. Clinical Encounters
       if (encountersRes.status === 'fulfilled' && encountersRes.value) {
         const encounters = Array.isArray(encountersRes.value) ? encountersRes.value : [];
@@ -177,6 +210,7 @@ export default function PatientOverviewPage() {
           setLatestEncounter(encounters[0]);
         }
       }
+
 
 
       // 2. Live 7-Day Vitals Progression from PostgreSQL
@@ -200,10 +234,12 @@ export default function PatientOverviewPage() {
       }
 
 
-      // 3. Prescriptions from PostgreSQL
+
+      // 3. Prescriptions from PostgreSQL, mapped to the card's field names
       if (rxsRes.status === 'fulfilled' && Array.isArray(rxsRes.value)) {
-        setMedications(rxsRes.value);
+        setMedications(rxsRes.value.map(toMedicineRow));
       }
+
 
 
       // 4. Inpatient Admission / Bed Release Status from PostgreSQL
@@ -229,10 +265,12 @@ export default function PatientOverviewPage() {
   }, [mrn, opdToken?.doctor]);
 
 
+
   // Full record once on open
   useEffect(() => {
     syncWithBackend();
   }, [syncWithBackend]);
+
 
 
   // Active token every 5 seconds, so a new token appears without a manual refresh
@@ -243,27 +281,32 @@ export default function PatientOverviewPage() {
   }, [syncActiveToken]);
 
 
+
   // Handle Mark Medication Taken (Direct PostgreSQL update)
+  // The backend returns taken_today, so that is the field read here.
   const handleToggleMed = async (med) => {
     try {
       const updated = await clinicalService.togglePrescriptionTaken(med.id);
+      const nowTaken = Boolean(updated.taken_today ?? updated.taken);
       setMedications((prev) =>
-        prev.map((m) => (m.id === med.id ? { ...m, taken: updated.taken } : m))
+        prev.map((m) => (m.id === med.id ? { ...m, taken: nowTaken } : m))
       );
       if (clinicalContext?.toggleMedication) {
         clinicalContext.toggleMedication(med.id);
       }
-      showToast(`${med.name} marked as ${updated.taken ? 'Taken ✓' : 'Pending'}`);
+      showToast(`${med.name} marked as ${nowTaken ? 'Taken ✓' : 'Pending'}`);
     } catch (e) {
       showToast('Could not update medication status', 'error');
     }
   };
 
 
+
   // Handle Add Custom Medication (Direct PostgreSQL write)
   const handleAddCustomMedication = async (e) => {
     e.preventDefault();
     if (!newMedName.trim()) return;
+
 
 
     try {
@@ -275,14 +318,16 @@ export default function PatientOverviewPage() {
         meal: newMedMeal,
         prescribed_by: 'Self-Added Reminder'
       });
-      setMedications((prev) => [created, ...prev]);
+      const row = toMedicineRow(created);
+      setMedications((prev) => [row, ...prev]);
       setNewMedName('');
       setIsAddMedModalOpen(false);
-      showToast(`Added ${created.name} to your schedule!`, 'success');
+      showToast(`Added ${row.name} to your schedule!`, 'success');
     } catch (err) {
       showToast('Failed to save medication reminder', 'error');
     }
   };
+
 
 
   // Handle Log Vitals (Direct PostgreSQL write)
@@ -299,6 +344,7 @@ export default function PatientOverviewPage() {
       });
 
 
+
       setVitals({
         systolic: newRecord.systolic,
         diastolic: newRecord.diastolic,
@@ -309,6 +355,7 @@ export default function PatientOverviewPage() {
       });
 
 
+
       setVitalsHistory((prev) => [...prev, newRecord]);
       setIsLogVitalsModalOpen(false);
       showToast('Biometrics updated: Your vitals have been logged to PostgreSQL!', 'success');
@@ -316,6 +363,7 @@ export default function PatientOverviewPage() {
       showToast('Failed to save vitals to database', 'error');
     }
   };
+
 
 
   // Dynamic 7-Day Chart Trend from Real PostgreSQL History
@@ -357,6 +405,7 @@ export default function PatientOverviewPage() {
     }
 
 
+
     return {
       labels: ['Today'],
       datasets: [
@@ -379,6 +428,7 @@ export default function PatientOverviewPage() {
       ]
     };
   }, [vitalsHistory, vitals]);
+
 
 
   const chartOptions = {
@@ -409,8 +459,10 @@ export default function PatientOverviewPage() {
   };
 
 
+
   const completedCount = medications.filter((m) => m.taken).length;
   const adherencePercent = medications.length > 0 ? Math.round((completedCount / medications.length) * 100) : 100;
+
 
 
   // Attending Physician & Review Calculations
@@ -421,10 +473,12 @@ export default function PatientOverviewPage() {
     'Dr. Sarah Jenkins, MD';
 
 
+
   const dynamicDoctorSpecialty =
     latestEncounter?.specialty ||
     opdToken?.department ||
     'Internal Medicine & Acute Care';
+
 
 
   const dynamicReviewTitle = opdToken?.department
@@ -434,17 +488,21 @@ export default function PatientOverviewPage() {
     : 'General Health Follow-up';
 
 
+
   const dynamicReviewSchedule = opdToken?.token
     ? `Token #${opdToken.token} • ${opdToken.status || 'Active in Queue'}`
     : 'Walk-in & Digital Token Available';
 
 
+
   return (
     <div className="space-y-6 antialiased font-['Plus_Jakarta_Sans',sans-serif] text-slate-900">
+
 
       {/* Welcome Banner */}
       <div className="bg-gradient-to-r from-[#0b1329] via-[#0f172a] to-[#3b0d11] rounded-3xl p-7 text-white flex flex-col lg:flex-row items-start lg:items-center justify-between gap-6 shadow-xl border border-slate-800 relative overflow-hidden">
         <div className="absolute top-0 right-0 w-96 h-96 bg-red-600/10 rounded-full blur-3xl pointer-events-none" />
+
 
         <div className="relative z-10">
           <div className="flex items-center gap-2 mb-2 flex-wrap">
@@ -468,6 +526,7 @@ export default function PatientOverviewPage() {
             Your clinical telemetry stream is connected. Admissions, front-desk OPD tokens, and physician e-prescriptions are synchronized live from your hospital database.
           </p>
         </div>
+
 
         <div className="relative z-10 flex flex-wrap gap-2.5">
           <Link
@@ -493,6 +552,7 @@ export default function PatientOverviewPage() {
           </Link>
         </div>
       </div>
+
 
 
       {/* Live OPD Queue Intake Banner (active tokens only) */}
@@ -522,6 +582,7 @@ export default function PatientOverviewPage() {
               </div>
             </div>
 
+
             <div className="flex items-center gap-3 self-end sm:self-auto">
               <div className="text-right hidden sm:block">
                 <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Consultation Fee</span>
@@ -538,6 +599,7 @@ export default function PatientOverviewPage() {
           </div>
         </div>
       )}
+
 
 
       {/* Emergency Triage Pending Banner */}
@@ -567,6 +629,7 @@ export default function PatientOverviewPage() {
               </div>
             </div>
 
+
             <div className="flex items-center gap-3 self-end sm:self-auto">
               <div className="text-right hidden sm:block">
                 <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Queue Status</span>
@@ -585,6 +648,7 @@ export default function PatientOverviewPage() {
       )}
 
 
+
       {/* Dynamic Admission Banner */}
       {admissionInfo && !triageStatus && (
         <div className={`rounded-3xl p-6 border shadow-sm transition flex flex-col md:flex-row md:items-center justify-between gap-5 ${
@@ -598,6 +662,7 @@ export default function PatientOverviewPage() {
             }`}>
               {admissionInfo.isAdmitted ? <Bed className="w-6 h-6" /> : <ShieldCheck className="w-6 h-6" />}
             </div>
+
 
             <div>
               <div className="flex items-center gap-2 flex-wrap mb-1">
@@ -614,11 +679,13 @@ export default function PatientOverviewPage() {
                 </span>
               </div>
 
+
               <h3 className="text-base font-bold text-slate-900">
                 {admissionInfo.isAdmitted
                   ? `${admissionInfo.ward} • ${admissionInfo.bed}`
                   : 'No Active Inpatient Hospitalization'}
               </h3>
+
 
               <p className="text-xs text-slate-500 mt-0.5 font-medium">
                 {admissionInfo.isAdmitted ? (
@@ -633,6 +700,7 @@ export default function PatientOverviewPage() {
               </p>
             </div>
           </div>
+
 
           <div className="flex items-center gap-3 self-end sm:self-auto">
             <div className="text-right hidden sm:block">
@@ -657,6 +725,7 @@ export default function PatientOverviewPage() {
       )}
 
 
+
       {/* Vitals KPI Row with "Log Vitals" Action Header */}
       <div className="space-y-3">
         <div className="flex items-center justify-between">
@@ -670,6 +739,7 @@ export default function PatientOverviewPage() {
             </span>
           </div>
 
+
           <button
             onClick={() => setIsLogVitalsModalOpen(true)}
             className="px-3.5 py-1.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold rounded-xl transition flex items-center gap-1.5 cursor-pointer shadow-xs"
@@ -678,6 +748,7 @@ export default function PatientOverviewPage() {
             <span>Log Daily Vitals</span>
           </button>
         </div>
+
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
           <div className="bg-white p-5 rounded-3xl border border-slate-200/80 shadow-xs">
@@ -698,6 +769,7 @@ export default function PatientOverviewPage() {
             </span>
           </div>
 
+
           <div className="bg-white p-5 rounded-3xl border border-slate-200/80 shadow-xs">
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-extrabold text-slate-500 uppercase tracking-wider">Resting Heart Rate</span>
@@ -716,6 +788,7 @@ export default function PatientOverviewPage() {
             </span>
           </div>
 
+
           <div className="bg-white p-5 rounded-3xl border border-slate-200/80 shadow-xs">
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-extrabold text-slate-500 uppercase tracking-wider">SpO2 Oxygen</span>
@@ -733,6 +806,7 @@ export default function PatientOverviewPage() {
               {vitals.spo2 < 95 ? 'Hypoxemia Caution' : 'Healthy Room Air'}
             </span>
           </div>
+
 
           <div className="bg-white p-5 rounded-3xl border border-slate-200/80 shadow-xs">
             <div className="flex items-center justify-between">
@@ -755,8 +829,10 @@ export default function PatientOverviewPage() {
       </div>
 
 
+
       {/* Charts & Medication Row */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+
 
         {/* 7-Day Vitals Trend */}
         <div className="lg:col-span-2 bg-white p-6 rounded-3xl border border-slate-200/80 shadow-xs">
@@ -775,6 +851,7 @@ export default function PatientOverviewPage() {
           </div>
         </div>
 
+
         {/* Daily Medication Regimen */}
         <div className="bg-white p-6 rounded-3xl border border-slate-200/80 shadow-xs flex flex-col justify-between">
           <div>
@@ -787,6 +864,7 @@ export default function PatientOverviewPage() {
             </div>
             <p className="text-xs text-slate-500 font-medium mb-3">Syncs directly with Doctor Prescriptions & Reminders</p>
 
+
             <button
               onClick={() => setIsAddMedModalOpen(true)}
               className="w-full mb-3 py-2 bg-purple-50 hover:bg-purple-100 text-purple-700 border border-purple-200 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer"
@@ -794,6 +872,7 @@ export default function PatientOverviewPage() {
               <Plus className="w-3.5 h-3.5" />
               <span>Add Custom Dose Reminder</span>
             </button>
+
 
             <div className="space-y-2.5 max-h-60 overflow-y-auto pr-1">
               {medications.length === 0 ? (
@@ -815,8 +894,12 @@ export default function PatientOverviewPage() {
                       <div className={`text-xs font-bold ${m.taken ? 'line-through text-slate-400' : 'text-slate-900'}`}>
                         {m.name}
                       </div>
-                      <div className="text-[11px] text-slate-500 mt-0.5 font-medium">{m.schedule} • {m.meal}</div>
-                      <span className="text-[9px] font-bold text-purple-600 block mt-0.5">{m.prescribedBy}</span>
+                      <div className="text-[11px] text-slate-500 mt-0.5 font-medium">
+                        {[m.schedule, m.meal].filter(Boolean).join(' • ')}
+                      </div>
+                      {m.prescribedBy && (
+                        <span className="text-[9px] font-bold text-purple-600 block mt-0.5">{m.prescribedBy}</span>
+                      )}
                     </div>
                     <button
                       type="button"
@@ -835,6 +918,7 @@ export default function PatientOverviewPage() {
             </div>
           </div>
 
+
           <div className="mt-5 pt-4 border-t border-slate-100 flex items-center justify-between">
             <div className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
               <Sparkles className="w-3.5 h-3.5 text-red-600" />
@@ -846,6 +930,7 @@ export default function PatientOverviewPage() {
           </div>
         </div>
       </div>
+
 
 
       {/* Attending Physician & Upcoming Review Cards */}
@@ -876,6 +961,7 @@ export default function PatientOverviewPage() {
           </Link>
         </div>
 
+
         <div className="bg-white p-6 rounded-3xl border border-slate-200/80 shadow-xs flex items-center justify-between">
           <div className="flex items-center space-x-4">
             <div className="w-12 h-12 rounded-2xl bg-blue-50 border border-blue-100 flex items-center justify-center text-blue-600 font-bold">
@@ -900,6 +986,7 @@ export default function PatientOverviewPage() {
       </div>
 
 
+
       {/* Modal 1: Log Daily Vitals */}
       {isLogVitalsModalOpen && (
         <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
@@ -921,6 +1008,7 @@ export default function PatientOverviewPage() {
                 <X className="w-5 h-5" />
               </button>
             </div>
+
 
             <form onSubmit={handleSaveVitals} className="p-6 space-y-4">
               <div className="grid grid-cols-2 gap-4">
@@ -949,6 +1037,7 @@ export default function PatientOverviewPage() {
                   />
                 </div>
               </div>
+
 
               <div className="grid grid-cols-3 gap-3">
                 <div>
@@ -989,6 +1078,7 @@ export default function PatientOverviewPage() {
                 </div>
               </div>
 
+
               <div className="pt-3 flex items-center justify-between">
                 <button
                   type="button"
@@ -1009,6 +1099,7 @@ export default function PatientOverviewPage() {
           </div>
         </div>
       )}
+
 
 
       {/* Modal 2: Add Custom Medication */}
@@ -1033,6 +1124,7 @@ export default function PatientOverviewPage() {
               </button>
             </div>
 
+
             <form onSubmit={handleAddCustomMedication} className="p-6 space-y-4">
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1.5 uppercase tracking-wider">
@@ -1047,6 +1139,7 @@ export default function PatientOverviewPage() {
                   className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-purple-500/20 focus:border-purple-500"
                 />
               </div>
+
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
@@ -1065,6 +1158,7 @@ export default function PatientOverviewPage() {
                   </select>
                 </div>
 
+
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1.5 uppercase tracking-wider">
                     Timing
@@ -1082,6 +1176,7 @@ export default function PatientOverviewPage() {
                 </div>
               </div>
 
+
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1.5 uppercase tracking-wider">
                   Instruction
@@ -1096,6 +1191,7 @@ export default function PatientOverviewPage() {
                   <option value="With Food">With Food</option>
                 </select>
               </div>
+
 
               <div className="pt-2 flex items-center justify-between">
                 <button
@@ -1117,6 +1213,7 @@ export default function PatientOverviewPage() {
           </div>
         </div>
       )}
+
 
     </div>
   );
